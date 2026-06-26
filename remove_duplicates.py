@@ -38,6 +38,20 @@ if __name__ == "__main__":
         default=HASH_BUFFER_HISTORY,
         type=int,
     )
+    face_masking_group = parser.add_mutually_exclusive_group()
+    face_masking_group.add_argument(
+        "--face_masking",
+        dest="face_masking",
+        action="store_true",
+        default=ENABLE_FACE_MASKING,
+        help="enable face masking during duplicate detection",
+    )
+    face_masking_group.add_argument(
+        "--no_face_masking",
+        dest="face_masking",
+        action="store_false",
+        help="disable face masking during duplicate detection",
+    )
     args = parser.parse_args()
 
     queue_len = args.queue_len
@@ -46,4 +60,11 @@ if __name__ == "__main__":
     sim_threshold = args.threshold
 
     diff_threshold = int(hash_size * hash_size * (100 - sim_threshold) / 100)
-    remove_duplicates(args.folder, hash_size, hash_func, queue_len, diff_threshold)
+    remove_duplicates(
+        args.folder,
+        hash_size,
+        hash_func,
+        queue_len,
+        diff_threshold,
+        enable_face_masking=args.face_masking,
+    )

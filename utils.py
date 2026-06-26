@@ -12,10 +12,30 @@ from imutils import paths
 
 
 def sanitize_file_name(string):
-    sanitized_string = re.sub(r"[^\w ]+", "", string)
-    sanitized_string = re.sub(r"\s+", " ", sanitized_string)
-    sanitized_string = sanitized_string.strip()
-
+    """
+    Sanitize filename to be safe for Windows filesystem.
+    Keeps alphanumeric, spaces, underscores, and hyphens.
+    Replaces problematic characters with underscores.
+    """
+    # Remove or replace characters that are problematic in Windows paths
+    # Keep: letters, numbers, spaces, underscores, hyphens
+    # Replace everything else with underscore
+    sanitized_string = re.sub(r'[<>:"/\\|?*]', '_', string)
+    
+    # Replace multiple spaces/underscores with single underscore
+    sanitized_string = re.sub(r'[\s_]+', '_', sanitized_string)
+    
+    # Remove leading/trailing spaces and underscores
+    sanitized_string = sanitized_string.strip(' _')
+    
+    # Limit length to avoid Windows path length issues (255 char limit per component)
+    if len(sanitized_string) > 100:
+        sanitized_string = sanitized_string[:100]
+    
+    # If string is empty after sanitization, use a default
+    if not sanitized_string:
+        sanitized_string = "video_output"
+    
     return sanitized_string
 
 

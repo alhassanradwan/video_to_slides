@@ -1,4 +1,5 @@
 numpy
+opencv-python
 Pillow
 scipy
 six
@@ -9,3 +10,9 @@ pytube
 validators
 requests
 tqdm
+scikit-image
+gradio
+tensorflow
+deepface
+tf-keras
+ultralytics

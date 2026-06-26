@@ -18,16 +18,22 @@ def capture_slides_bg_modeling(
     print(f"Using {type_bgsub} for Background Modeling...")
     print("---" * 10)
 
-    if type_bgsub == "GMG":
-        bg_sub = cv2.bgsegm.createBackgroundSubtractorGMG(
-            initializationFrames=history, decisionThreshold=threshold
-        )
-    elif type_bgsub == "KNN":
+    if type_bgsub.upper() == "KNN":
         bg_sub = cv2.createBackgroundSubtractorKNN(
             history=history, dist2Threshold=threshold, detectShadows=False
         )
+    elif type_bgsub.upper() == "GMG":
+        # GMG is deprecated in newer OpenCV, use MOG2 as alternative
+        bg_sub = cv2.createBackgroundSubtractorMOG2(
+            history=history, varThreshold=threshold, detectShadows=False
+        )
     else:
-        raise ValueError("Please choose GMG or KNN as background subtraction method")
+        print(f"Unknown background subtractor type: {type_bgsub}")
+        print("Defaulting to MOG2...")
+        bg_sub = cv2.createBackgroundSubtractorMOG2(
+            history=history, detectShadows=False
+        )
+    
 
     capture_frame = False
     screenshots_count = 0
@@ -74,7 +80,25 @@ def capture_slides_bg_modeling(
 
             png_filename = f"{screenshots_count:03}.jpg"
             out_file_path = os.path.join(output_dir_path, png_filename)
-            cv2.imwrite(out_file_path, orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            
+            # Try to write the file using cv2.imwrite
+            success = cv2.imwrite(out_file_path, orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            
+            # If cv2.imwrite fails (often due to Unicode path issues), use fallback method
+            if not success or not os.path.exists(out_file_path):
+                try:
+                    # Fallback: Use cv2.imencode + manual file writing
+                    _, buffer = cv2.imencode('.jpg', orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    with open(out_file_path, 'wb') as f:
+                        f.write(buffer)
+                    
+                    if os.path.exists(out_file_path):
+                        print(f"Used fallback method to write: {png_filename}")
+                    else:
+                        print(f"ERROR: Both methods failed for {out_file_path}")
+                except Exception as e:
+                    print(f"ERROR: Failed to write {out_file_path}: {str(e)}")
+            
             prog_bar.set_postfix_str(f"Total Screenshots: {screenshots_count}")
 
         # p_non_zero >= MIN_PERCENT_THRESH, indicates motion/animations.

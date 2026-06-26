@@ -37,7 +37,7 @@ This is highly useful when one wishes to have a video lecture(with or without an
 
 ```bash
 usage: video_2_slides.py [-h] [-v VIDEO_FILE_PATH] [-o OUT_DIR] [--type {Frame_Diff,GMG,KNN}] [-hf {dhash,phash,ahash}] [-hs {8,12,16}]
-                         [--threshold {90,91,92,93,94,95,96,97,98,99,100}] [-q QUEUE_LEN] [--no_post_process] [--convert_to_pdf]
+                         [--threshold {90,91,92,93,94,95,96,97,98,99,100}] [-q QUEUE_LEN] [--no_post_process] [--face_masking | --no_face_masking] [--convert_to_pdf]
 
 This script is used to convert video frames into slide PDF.
 
@@ -58,6 +58,8 @@ optional arguments:
   -q QUEUE_LEN, --queue-len QUEUE_LEN
                         Number of history images used to find out duplicate image. Only effective if post-processing is enabled
   --no_post_process     flag to apply post processing or not
+  --face_masking        enable face masking during duplicate detection
+  --no_face_masking     disable face masking during duplicate detection
   --convert_to_pdf      flag to convert the entire image set to pdf or not
 ```
 

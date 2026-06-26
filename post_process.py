@@ -1,55 +1,358 @@
-import imagehash
 import os
+import cv2
+import imagehash
 from collections import deque
 from PIL import Image
 from tqdm import tqdm
+from skimage.metrics import structural_similarity as ssim
+
+from config import (
+    ENABLE_FACE_MASKING,
+    FACE_DETECTOR_BACKEND,
+    FACE_MASK_EXPAND_PERCENT,
+    FACE_MASK_FILL_COLOR,
+    PHASH_SAME_THRESHOLD,
+    PHASH_DIFFERENT_THRESHOLD,
+    SSIM_SAME_THRESHOLD,
+    SSIM_RESIZE_WIDTH,
+)
+
+from face_masking import (
+    mask_faces_for_comparison,
+    mask_faces_for_pair_comparison,
+)
 
 
-def find_similar_images(base_dir, hash_size=8, hashfunc=imagehash.dhash, queue_len=5, threshold=4):
-    snapshots_files = sorted(os.listdir(base_dir))
+# This file runs after screenshots are already extracted.
+# It does not read the video.
+# It reads saved screenshot images from a folder.
+# It removes duplicate / very similar slide screenshots.
+#
+# New logic:
+# 1. Use pHash first because it is fast.
+# 2. If pHash is clearly same, mark duplicate.
+# 3. If pHash is clearly different, keep image.
+# 4. If pHash is uncertain, use SSIM/skimage.
+# 5. Face areas are masked before comparison only.
+#    The original saved image is NOT changed.
 
-    hash_dict = {}
-    hash_queue = deque([], maxlen=queue_len)
+
+def cv2_frame_to_pil(frame):
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    return Image.fromarray(rgb_frame)
+
+
+def load_image_cv2(image_path):
+    frame = cv2.imread(image_path)
+
+    if frame is None:
+        raise ValueError(f"Unable to read image file: {image_path}")
+
+    return frame
+
+
+def resize_keep_aspect(frame, resize_width=640):
+    height, width = frame.shape[:2]
+
+    if width <= resize_width:
+        return frame
+
+    ratio = resize_width / float(width)
+    new_height = int(height * ratio)
+
+    return cv2.resize(
+        frame,
+        (resize_width, new_height),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def prepare_single_frame_for_phash(frame, enable_face_masking=ENABLE_FACE_MASKING):
+    """
+    Prepare one frame before pHash comparison.
+    If face masking is enabled, the face area is masked only in this comparison copy.
+    """
+
+    if not enable_face_masking:
+        return frame
+
+    masked_frame, _ = mask_faces_for_comparison(
+        frame,
+        detector_backend=FACE_DETECTOR_BACKEND,
+        expand_percentage=FACE_MASK_EXPAND_PERCENT,
+        fill_color=FACE_MASK_FILL_COLOR,
+    )
+
+    return masked_frame
+
+
+def prepare_pair_for_ssim(
+    frame_a,
+    frame_b,
+    enable_face_masking=ENABLE_FACE_MASKING,
+):
+    """
+    Prepare two frames before SSIM comparison.
+    The union of face boxes from both frames is masked on both frames.
+    This makes SSIM ignore face/webcam changes more fairly.
+    """
+
+    if not enable_face_masking:
+        return frame_a, frame_b
+
+    masked_a, masked_b, _ = mask_faces_for_pair_comparison(
+        frame_a,
+        frame_b,
+        detector_backend=FACE_DETECTOR_BACKEND,
+        expand_percentage=FACE_MASK_EXPAND_PERCENT,
+        fill_color=FACE_MASK_FILL_COLOR,
+    )
+
+    return masked_a, masked_b
+
+
+def calculate_image_hash(frame, hash_size=12, hashfunc=imagehash.phash):
+    """
+    Calculate perceptual hash from an OpenCV BGR frame.
+    """
+
+    pil_image = cv2_frame_to_pil(frame)
+    return hashfunc(pil_image, hash_size=hash_size)
+
+
+def calculate_ssim_score(frame_a, frame_b, resize_width=SSIM_RESIZE_WIDTH):
+    """
+    Calculate SSIM/skimage similarity between two OpenCV BGR images.
+    Returns a score between -1 and 1.
+    Higher means more similar.
+    """
+
+    frame_a = resize_keep_aspect(frame_a, resize_width=resize_width)
+    frame_b = resize_keep_aspect(frame_b, resize_width=resize_width)
+
+    # Make both frames exactly the same size
+    height = min(frame_a.shape[0], frame_b.shape[0])
+    width = min(frame_a.shape[1], frame_b.shape[1])
+
+    frame_a = cv2.resize(frame_a, (width, height), interpolation=cv2.INTER_AREA)
+    frame_b = cv2.resize(frame_b, (width, height), interpolation=cv2.INTER_AREA)
+
+    frame_a_rgb = cv2.cvtColor(frame_a, cv2.COLOR_BGR2RGB)
+    frame_b_rgb = cv2.cvtColor(frame_b, cv2.COLOR_BGR2RGB)
+
+    score = ssim(
+        frame_a_rgb,
+        frame_b_rgb,
+        channel_axis=-1,
+        data_range=255,
+    )
+
+    return score
+
+
+def are_images_duplicate(
+    image_path_a,
+    image_path_b,
+    hash_size=12,
+    hashfunc=imagehash.phash,
+    enable_face_masking=ENABLE_FACE_MASKING,
+):
+    """
+    Compare two slide screenshots.
+
+    Returns:
+        is_duplicate: bool
+        info: dict
+    """
+
+    try:
+        frame_a_original = load_image_cv2(image_path_a)
+        frame_b_original = load_image_cv2(image_path_b)
+    except Exception as e:
+        print(f"ERROR loading images: {str(e)}")
+        raise
+
+    # Stage 1: pHash comparison
+    try:
+        frame_a_for_hash = prepare_single_frame_for_phash(
+            frame_a_original,
+            enable_face_masking=enable_face_masking,
+        )
+        frame_b_for_hash = prepare_single_frame_for_phash(
+            frame_b_original,
+            enable_face_masking=enable_face_masking,
+        )
+
+        hash_a = calculate_image_hash(
+            frame_a_for_hash,
+            hash_size=hash_size,
+            hashfunc=hashfunc,
+        )
+
+        hash_b = calculate_image_hash(
+            frame_b_for_hash,
+            hash_size=hash_size,
+            hashfunc=hashfunc,
+        )
+
+        phash_distance = hash_a - hash_b
+    except Exception as e:
+        print(f"ERROR in pHash stage: {str(e)}")
+        raise
+
+    if phash_distance <= PHASH_SAME_THRESHOLD:
+        return True, {
+            "decision": "duplicate_by_phash",
+            "phash_distance": phash_distance,
+            "ssim_score": None,
+        }
+
+    if phash_distance >= PHASH_DIFFERENT_THRESHOLD:
+        return False, {
+            "decision": "different_by_phash",
+            "phash_distance": phash_distance,
+            "ssim_score": None,
+        }
+
+    # Stage 2: SSIM only when pHash is uncertain
+    try:
+        frame_a_for_ssim, frame_b_for_ssim = prepare_pair_for_ssim(
+            frame_a_original,
+            frame_b_original,
+            enable_face_masking=enable_face_masking,
+        )
+
+        ssim_score = calculate_ssim_score(frame_a_for_ssim, frame_b_for_ssim)
+
+        is_duplicate = ssim_score >= SSIM_SAME_THRESHOLD
+
+        return is_duplicate, {
+            "decision": "duplicate_by_ssim" if is_duplicate else "different_by_ssim",
+            "phash_distance": phash_distance,
+            "ssim_score": ssim_score,
+        }
+    except Exception as e:
+        print(f"ERROR in SSIM stage: {str(e)}")
+        # If SSIM fails, fall back to phash-based decision
+        # Use a conservative middle-ground threshold
+        is_duplicate = phash_distance <= 15
+        return is_duplicate, {
+            "decision": "fallback_after_ssim_error",
+            "phash_distance": phash_distance,
+            "ssim_score": None,
+            "error": str(e),
+        }
+
+
+def find_similar_images(
+    base_dir,
+    hash_size=8,
+    hashfunc=imagehash.phash,
+    queue_len=5,
+    threshold=4,
+    enable_face_masking=ENABLE_FACE_MASKING,
+):
+    snapshots_files = sorted(
+        [
+            file
+            for file in os.listdir(base_dir)
+            if os.path.isfile(os.path.join(base_dir, file))
+        ]
+    )
+
+    print(f"*** DEBUG: Starting duplicate detection on {len(snapshots_files)} files ***")
+    print(f"Settings: hash_size={hash_size}, queue_len={queue_len}, threshold={threshold}")
+
+    reference_queue = deque([], maxlen=queue_len)
     duplicates = []
     num_duplicates = 0
 
     print("---" * 5, "Finding similar files", "---" * 5)
 
     with tqdm(snapshots_files) as t:
-        for file in t:
-            read_file = Image.open(os.path.join(base_dir, file))
-            comp_hash = hashfunc(read_file, hash_size=hash_size)
+        for idx, file in enumerate(t):
+            current_path = os.path.join(base_dir, file)
             duplicate = False
 
-            if comp_hash not in hash_dict:
-                hash_dict[comp_hash] = file
-                # Compare with hash queue to find out potential duplicates
-                for img_hash in hash_queue:
-                    if img_hash - comp_hash <= threshold:
-                        duplicate = True
-                        break
+            # DEBUG: Show first few comparisons
+            if idx < 3:
+                print(f"\nProcessing file #{idx+1}: {file}")
+                print(f"  Reference queue size: {len(reference_queue)}")
+                print(f"  Queue contents: {list(reference_queue)}")
 
-                if not duplicate:
-                    hash_queue.append(comp_hash)
-            else:
-                duplicate = True
+            for reference_file in reference_queue:
+                reference_path = os.path.join(base_dir, reference_file)
+
+                try:
+                    is_duplicate, info = are_images_duplicate(
+                        reference_path,
+                        current_path,
+                        hash_size=hash_size,
+                        hashfunc=hashfunc,
+                        enable_face_masking=enable_face_masking,
+                    )
+                    
+                    # DEBUG: Show comparison details for first few
+                    if idx < 3:
+                        print(f"  Comparing with {reference_file}: {info}")
+                        
+                except Exception as e:
+                    print(f"Skipping comparison {reference_file} vs {file}: {str(e)}")
+                    continue
+
+                if is_duplicate:
+                    duplicate = True
+                    if idx < 3:
+                        print(f"  -> DUPLICATE detected!")
+                    break
 
             if duplicate:
                 duplicates.append(file)
                 num_duplicates += 1
                 t.set_postfix_str(f"Duplicate files: {num_duplicates}")
+            else:
+                reference_queue.append(file)
+                if idx < 3:
+                    print(f"  -> UNIQUE, added to reference queue")
 
-    return hash_dict, duplicates
+    print(f"\n*** DEBUG: Duplicate detection complete ***")
+    print(f"Reference queue final size: {len(reference_queue)}")
+    print(f"Total duplicates found: {len(duplicates)}")
+    
+    return reference_queue, duplicates
 
 
-def remove_duplicates(base_dir, hash_size=8, hashfunc=imagehash.dhash, queue_len=5, threshold=4):
-    _, duplicates = find_similar_images(
+def remove_duplicates(
+    base_dir,
+    hash_size=8,
+    hashfunc=imagehash.phash,
+    queue_len=5,
+    threshold=4,
+    enable_face_masking=ENABLE_FACE_MASKING,
+):
+    # DEBUG: List all files before processing
+    print("*** DEBUG: Files before duplicate detection ***")
+    all_files_before = sorted([f for f in os.listdir(base_dir) if os.path.isfile(os.path.join(base_dir, f))])
+    print(f"Total files in directory: {len(all_files_before)}")
+    if len(all_files_before) > 0:
+        print(f"Sample files: {all_files_before[:10]}")
+    print("***" * 10)
+    
+    reference_queue, duplicates = find_similar_images(
         base_dir,
         hash_size=hash_size,
         hashfunc=hashfunc,
         queue_len=queue_len,
         threshold=threshold,
+        enable_face_masking=enable_face_masking,
     )
+
+    # DEBUG: Show what was found
+    print("*** DEBUG: After duplicate detection ***")
+    print(f"Reference queue (files to KEEP): {list(reference_queue)}")
+    print(f"Duplicates (files to DELETE): {duplicates[:10] if len(duplicates) > 10 else duplicates}")
+    print(f"Total duplicates found: {len(duplicates)}")
+    print("***" * 10)
 
     if not len(duplicates):
         print("No duplicates found!")
@@ -60,12 +363,21 @@ def remove_duplicates(base_dir, hash_size=8, hashfunc=imagehash.dhash, queue_len
             file_path = os.path.join(base_dir, dup_file)
 
             if os.path.exists(file_path):
+                print(f"  Deleting: {dup_file}")
                 os.remove(file_path)
             else:
-                print("Filepath: ", file_path, "does not exists.")
+                print("Filepath:", file_path, "does not exist.")
 
         print("All duplicates removed!")
 
+    # DEBUG: List all files after deletion
+    print("*** DEBUG: Files after duplicate removal ***")
+    all_files_after = sorted([f for f in os.listdir(base_dir) if os.path.isfile(os.path.join(base_dir, f))])
+    print(f"Total files remaining: {len(all_files_after)}")
+    if len(all_files_after) > 0:
+        print(f"Sample remaining files: {all_files_after[:10]}")
+    else:
+        print("WARNING: ALL FILES WERE DELETED!")
     print("***" * 10, "\n")
 
 

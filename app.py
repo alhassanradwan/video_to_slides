@@ -5,238 +5,189 @@ from imutils import paths
 from config import *
 from download_video import download_video
 from bg_modeling import capture_slides_bg_modeling
-from frame_differencing import capture_slides_frame_diff
 from post_process import remove_duplicates
 from utils import create_output_directory, convert_slides_to_pdf, get_video_name
 
 
-def process(
-    video_path,
-    bg_type,
-    frame_rate,
-    frame_buffer_history,
-    hash_size,
-    hash_func,
-    hash_queue_len,
-    sim_threshold,
-):
+def process(video_path, bg_type, frame_rate, enable_face_masking):
+    """
+    Simplified processing function with only essential parameters.
+    Uses default values from config for other settings.
+    """
     output_dir_path = "output_results"
     output_dir_path = create_output_directory(video_path, output_dir_path, bg_type)
 
-    if bg_type.lower() == "Frame Diff":
-        capture_slides_frame_diff(video_path, output_dir_path, frame_rate=frame_rate)
+    # Set threshold based on algorithm type
+    if bg_type.lower() == "knn":
+        thresh = DIST_THRESH
+    else:  # GMG
+        thresh = DEC_THRESH
+
+    # Process video using background modeling
+    capture_slides_bg_modeling(
+        video_path,
+        output_dir_path,
+        type_bgsub=bg_type,
+        frame_rate=frame_rate,
+        history=FRAME_BUFFER_HISTORY,
+        threshold=thresh,
+        MIN_PERCENT_THRESH=MIN_PERCENT,
+        MAX_PERCENT_THRESH=MAX_PERCENT,
+    )
+
+    # DEBUG: Check files immediately after capture
+    print("*** DEBUG: Files immediately after video capture ***")
+    import os
+    all_files_after_capture = os.listdir(output_dir_path)
+    print(f"Total files in {output_dir_path}: {len(all_files_after_capture)}")
+    if len(all_files_after_capture) > 0:
+        print(f"Sample files: {all_files_after_capture[:10]}")
     else:
-        if bg_type.lower() == "gmg":
-            thresh = DEC_THRESH
-        elif bg_type.lower() == "knn":
-            thresh = DIST_THRESH
+        print("WARNING: No files found after capture!")
+    print("***" * 10)
 
-        capture_slides_bg_modeling(
-            video_path,
-            output_dir_path,
-            type_bgsub=bg_type,
-            frame_rate=frame_rate,
-            history=frame_buffer_history,
-            threshold=thresh,
-            MIN_PERCENT_THRESH=MIN_PERCENT,
-            MAX_PERCENT_THRESH=MAX_PERCENT,
-        )
+    # Remove duplicate slides using default settings
+    diff_threshold = int(HASH_SIZE * HASH_SIZE * (100 - SIM_THRESHOLD) / 100)
+    remove_duplicates(
+        output_dir_path, 
+        HASH_SIZE, 
+        HASH_FUNC_DICT[HASH_FUNC], 
+        HASH_BUFFER_HISTORY, 
+        diff_threshold,
+        enable_face_masking=enable_face_masking,
+    )
 
-    # Perform post-processing using difference hashing technique to remove duplicate slides.
-    hash_func = HASH_FUNC_DICT.get(hash_func.lower())
+    # DEBUG: Check what images exist before PDF conversion
+    print("*** DEBUG: Checking images before PDF conversion ***")
+    image_list = list(paths.list_images(output_dir_path))
+    print(f"Found {len(image_list)} images in {output_dir_path}")
+    if len(image_list) > 0:
+        print("First few images:")
+        for img in image_list[:5]:
+            print(f"  - {img}")
+    else:
+        print("ERROR: No images found!")
+        # List all files in the directory
+        import os
+        all_files = os.listdir(output_dir_path)
+        print(f"All files in directory: {all_files}")
+    print("***" * 10)
 
-    diff_threshold = int(hash_size * hash_size * (100 - sim_threshold) / 100)
-    remove_duplicates(output_dir_path, hash_size, hash_func, hash_queue_len, diff_threshold)
-
+    # Convert to PDF BEFORE deleting images
     vid_file_name = get_video_name(video_path)
     pdf_path = os.path.join(output_dir_path, f"{vid_file_name}_{bg_type}.pdf")
+    
+    if len(image_list) == 0:
+        raise ValueError(f"No images found in {output_dir_path} to convert to PDF")
+    
     convert_slides_to_pdf(output_dir_path, pdf_path)
 
-    # Remove unneccessary files
+    # Clean up temporary files AFTER PDF is created
     os.remove(video_path)
     for image_path in paths.list_images(output_dir_path):
         os.remove(image_path)
+    
     return pdf_path
 
 
-def process_file(
-    file_obj,
-    bg_type,
-    frame_rate,
-    frame_buffer_history,
-    hash_size,
-    hash_func,
-    hash_queue_len,
-    sim_threshold,
-):
-    return process(
-        file_obj.name,
-        bg_type,
-        frame_rate,
-        frame_buffer_history,
-        hash_size,
-        hash_func,
-        hash_queue_len,
-        sim_threshold,
-    )
+def process_file(file_obj, bg_type, frame_rate, enable_face_masking):
+    """Process uploaded video file."""
+    return process(file_obj.name, bg_type, frame_rate, enable_face_masking)
 
 
-def process_via_url(
-    url,
-    bg_type,
-    frame_rate,
-    frame_buffer_history,
-    hash_size,
-    hash_func,
-    hash_queue_len,
-    sim_threshold,
-):
+def process_via_url(url, bg_type, frame_rate, enable_face_masking):
+    """Process video from URL."""
     if validators.url(url):
         video_path = download_video(url)
         if video_path is None:
             raise gr.Error("An error occurred while downloading the video, please try again later")
-        return process(
-            video_path,
-            bg_type,
-            frame_rate,
-            frame_buffer_history,
-            hash_size,
-            hash_func,
-            hash_queue_len,
-            sim_threshold,
-        )
+        return process(video_path, bg_type, frame_rate, enable_face_masking)
     else:
         raise gr.Error("Please enter a valid video URL")
 
 
-with gr.Blocks(css="style.css") as demo:
-    with gr.Row(elem_classes=["container"]):
-        gr.Markdown(
-            """
-        # Video 2 Slides Converter
+# Simple Gradio Interface with minimal options
+with gr.Blocks(title="Video to Slides Converter") as demo:
+    gr.Markdown(
+        """
+        # 🎥 Video to Slides Converter
         
-        Convert your video presentation into PDF slides with one click.
-
-        You can browse your video from the local file system, or enter a video URL/YouTube video link to start processing.
-
-        **Note**: 
-        - It will take some time to complete (~ half of the original video length), so stay tuned!
-        - If the YouTube video link doesn't work, you can try again later or download video to your computer and then upload it to the app
-        - Remember to press Enter if you are using an external URL
-        """,
-            elem_id="container",
-        )
-
-    with gr.Row(elem_classes=["container"]):
-        with gr.Column(scale=1):
-            with gr.Accordion("Advanced parameters"):
-                bg_type = gr.Dropdown(
-                    ["Frame Diff", "GMG", "KNN"],
-                    value="GMG",
-                    label="Background subtraction",
-                    info="Type of background subtraction to be used",
-                )
-                frame_rate = gr.Slider(
-                    minimum=1,
-                    maximum=3,
-                    value=1,
-                    step=1,
-                    label="Processing frame rate",
-                    info="Only process one frame every N frames.",
-                )
-                frame_buffer_history = gr.Slider(
-                    minimum=5,
-                    maximum=20,
-                    value=FRAME_BUFFER_HISTORY,
-                    step=5,
-                    label="Frame buffer history",
-                    info="Length of the frame buffer history to model background.",
-                )
-                # Post process
-                hash_func = gr.Dropdown(
-                    ["Difference hashing", "Perceptual hashing", "Average hashing"],
-                    value="Difference hashing",
-                    label="Background subtraction",
-                    info="Hash function to use for image hashing",
-                )
-                hash_size = gr.Slider(
-                    minimum=8,
-                    maximum=16,
-                    value=HASH_SIZE,
-                    step=2,
-                    label="Hash size",
-                    info="Hash size to use for image hashing",
-                )
-                hash_queue_len = gr.Slider(
-                    minimum=5,
-                    maximum=15,
-                    value=HASH_BUFFER_HISTORY,
-                    step=5,
-                    label="Hash queue len",
-                    info="Number of history images used to find out duplicate image",
-                )
-                sim_threshold = gr.Slider(
-                    minimum=90,
-                    maximum=100,
-                    value=SIM_THRESHOLD,
-                    step=1,
-                    label="Similarity threshold",
-                    info="Minimum similarity threshold (in percent) to consider 2 images to be similar",
-                )
-
-        with gr.Column(scale=2):
-            with gr.Row(elem_id="row-flex"):
-                with gr.Column(scale=3):
-                    file_url = gr.Textbox(
-                        value="",
-                        label="Upload your file",
-                        placeholder="Enter a video url or YouTube video link",
-                        show_label=False,
-                    )
-                with gr.Column(scale=1, min_width=160):
-                    upload_button = gr.UploadButton("Browse File", file_types=["video"])
-            file_output = gr.File(file_types=[".pdf"], label="Output PDF")
-            gr.Examples(
-                [
-                    [
-                        "https://www.youtube.com/watch?v=bfmFfD2RIcg",
-                        "output_results/Neural Network In 5 Minutes.pdf",
-                    ],
-                    [
-                        "https://www.youtube.com/watch?v=EEo10bgsh0k",
-                        "output_results/react-in-5-minutes.pdf",
-                    ],
-                ],
-                [file_url, file_output],
+        Convert your video presentation into PDF slides automatically.
+        
+        **How it works:**
+        1. Upload a video file or enter a YouTube URL
+        2. Choose the algorithm (KNN or MOG2)
+        3. Select how many frames to skip (frame rate)
+        4. Click to process and download your PDF!
+        
+        **Note:** Processing takes time (~half the video length), please be patient!
+        """
+    )
+    
+    with gr.Row():
+        with gr.Column():
+            # Algorithm choice
+            bg_type = gr.Radio(
+                choices=["KNN", "GMG"],
+                value="MOG2",
+                label="Algorithm",
+                info="Choose background subtraction algorithm"
+            )
+            
+            # Frame rate selection
+            frame_rate = gr.Slider(
+                minimum=1,
+                maximum=30,
+                value=1,
+                step=1,
+                label="Frame Rate",
+                info="Process 1 frame every N frames (higher = faster but may miss slides)"
             )
 
+            face_masking = gr.Checkbox(
+                value=ENABLE_FACE_MASKING,
+                label="Enable face masking",
+                info="Mask faces only when comparing slides to reduce duplicate mismatches"
+            )
+        
+        with gr.Column():
+            # Video input options
+            gr.Markdown("### Upload Video")
+            file_url = gr.Textbox(
+                placeholder="Enter YouTube URL or video link...",
+                label="Video URL",
+                lines=1
+            )
+            upload_button = gr.UploadButton(
+                "📁 Or Browse Local File",
+                file_types=["video"]
+            )
+            
+            # Output
+            file_output = gr.File(label="📄 Download PDF Result")
+    
+    # Examples
+    gr.Markdown("### 📚 Try These Examples")
+    gr.Examples(
+        examples=[
+            ["https://www.youtube.com/watch?v=bfmFfD2RIcg", "GMG", 1, True],
+            ["https://www.youtube.com/watch?v=EEo10bgsh0k", "KNN", 2, True],
+        ],
+        inputs=[file_url, bg_type, frame_rate, face_masking],
+        label="Sample Videos"
+    )
+    
+    # Connect events
     file_url.submit(
         process_via_url,
-        [
-            file_url,
-            bg_type,
-            frame_rate,
-            frame_buffer_history,
-            hash_size,
-            hash_func,
-            hash_queue_len,
-            sim_threshold,
-        ],
-        file_output,
+        inputs=[file_url, bg_type, frame_rate, face_masking],
+        outputs=file_output
     )
+    
     upload_button.upload(
         process_file,
-        [
-            upload_button,
-            bg_type,
-            frame_rate,
-            frame_buffer_history,
-            hash_size,
-            hash_func,
-            hash_queue_len,
-            sim_threshold,
-        ],
-        file_output,
+        inputs=[upload_button, bg_type, frame_rate, face_masking],
+        outputs=file_output
     )
 
-demo.queue().launch()
+#

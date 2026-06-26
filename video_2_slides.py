@@ -77,6 +77,20 @@ if __name__ == "__main__":
         default=False,
         help="flag to apply post processing or not",
     )
+    face_masking_group = parser.add_mutually_exclusive_group()
+    face_masking_group.add_argument(
+        "--face_masking",
+        dest="face_masking",
+        action="store_true",
+        default=ENABLE_FACE_MASKING,
+        help="enable face masking during duplicate detection",
+    )
+    face_masking_group.add_argument(
+        "--no_face_masking",
+        dest="face_masking",
+        action="store_false",
+        help="disable face masking during duplicate detection",
+    )
     parser.add_argument(
         "--convert_to_pdf",
         action="store_true",
@@ -134,7 +148,14 @@ if __name__ == "__main__":
         sim_threshold = args.threshold
 
         diff_threshold = int(hash_size * hash_size * (100 - sim_threshold) / 100)
-        remove_duplicates(output_dir_path, hash_size, hash_func, queue_len, diff_threshold)
+        remove_duplicates(
+            output_dir_path,
+            hash_size,
+            hash_func,
+            queue_len,
+            diff_threshold,
+            enable_face_masking=args.face_masking,
+        )
 
     if args.convert_to_pdf:
         vid_file_name = get_video_name(video_path)
