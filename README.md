@@ -2,7 +2,7 @@
 
 This is a simple video-to-slide converter application that aims to obtain slide images (or pdf) given slide or lecture videos.
 
-This is highly useful when one wishes to have a video lecture(with or without animations) in the form of slides – either a ppt or pdf. However, more often than not, slides are not provided when such video lectures are hosted on platforms like YouTube. This project aims to build a robust application that can convert video lectures into corresponding slides using techniques such as basic frame differencing and statistical background subtraction models such as **KNN** or **GMG**.
+This is highly useful when one wishes to have a video lecture(with or without animations) in the form of slides – either a ppt or pdf. However, more often than not, slides are not provided when such video lectures are hosted on platforms like YouTube. This project aims to build a robust application that can convert video lectures into corresponding slides using techniques such as basic frame differencing and statistical background subtraction models such as **KNN**.
 
 **Notes**:
 
@@ -36,7 +36,7 @@ This is highly useful when one wishes to have a video lecture(with or without an
 ## Command-Line Options
 
 ```bash
-usage: video_2_slides.py [-h] [-v VIDEO_FILE_PATH] [-o OUT_DIR] [--type {Frame_Diff,GMG,KNN}] [-hf {dhash,phash,ahash}] [-hs {8,12,16}]
+usage: video_2_slides.py [-h] [-v VIDEO_FILE_PATH] [-o OUT_DIR] [--type {Frame_Diff,KNN}] [-hf {dhash,phash,ahash}] [-hs {8,12,16}]
                          [--threshold {90,91,92,93,94,95,96,97,98,99,100}] [-q QUEUE_LEN] [--no_post_process] [--face_masking | --no_face_masking] [--convert_to_pdf]
 
 This script is used to convert video frames into slide PDF.
@@ -47,7 +47,7 @@ optional arguments:
                         Path to the video file, video url, or YouTube video link
   -o OUT_DIR, --out_dir OUT_DIR
                         Path to the output directory
-  --type {Frame_Diff,GMG,KNN}
+  --type {Frame_Diff,KNN}
                         type of background subtraction to be used
   -hf {dhash,phash,ahash}, --hash-func {dhash,phash,ahash}
                         Hash function to use for image hashing. Only effective if post-processing is enabled

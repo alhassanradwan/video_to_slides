@@ -1,3 +1,14 @@
+import sys
+
+# Force UTF-8 output so videos with non-ASCII names (e.g. Arabic) don't crash
+# the pipeline on print(). The default Windows console codec (cp1252) cannot
+# encode such characters and raises UnicodeEncodeError.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 import gradio as gr
 import os
 import validators
@@ -6,22 +17,19 @@ from config import *
 from download_video import download_video
 from bg_modeling import capture_slides_bg_modeling
 from post_process import remove_duplicates
-from utils import create_output_directory, convert_slides_to_pdf, get_video_name
+from utils import create_output_directory, convert_slides_to_pdf, get_video_name, sanitize_file_name
 
 
-def process(video_path, bg_type, frame_rate, enable_face_masking):
+def process(video_path, frame_rate, enable_face_masking):
     """
     Simplified processing function with only essential parameters.
     Uses default values from config for other settings.
     """
+    bg_type = "KNN"
     output_dir_path = "output_results"
     output_dir_path = create_output_directory(video_path, output_dir_path, bg_type)
 
-    # Set threshold based on algorithm type
-    if bg_type.lower() == "knn":
-        thresh = DIST_THRESH
-    else:  # GMG
-        thresh = DEC_THRESH
+    thresh = DIST_THRESH
 
     # Process video using background modeling
     capture_slides_bg_modeling(
@@ -74,7 +82,7 @@ def process(video_path, bg_type, frame_rate, enable_face_masking):
     print("***" * 10)
 
     # Convert to PDF BEFORE deleting images
-    vid_file_name = get_video_name(video_path)
+    vid_file_name = sanitize_file_name(get_video_name(video_path))
     pdf_path = os.path.join(output_dir_path, f"{vid_file_name}_{bg_type}.pdf")
     
     if len(image_list) == 0:
@@ -90,18 +98,18 @@ def process(video_path, bg_type, frame_rate, enable_face_masking):
     return pdf_path
 
 
-def process_file(file_obj, bg_type, frame_rate, enable_face_masking):
+def process_file(file_obj, frame_rate, enable_face_masking):
     """Process uploaded video file."""
-    return process(file_obj.name, bg_type, frame_rate, enable_face_masking)
+    return process(file_obj.name, frame_rate, enable_face_masking)
 
 
-def process_via_url(url, bg_type, frame_rate, enable_face_masking):
+def process_via_url(url, frame_rate, enable_face_masking):
     """Process video from URL."""
     if validators.url(url):
         video_path = download_video(url)
         if video_path is None:
             raise gr.Error("An error occurred while downloading the video, please try again later")
-        return process(video_path, bg_type, frame_rate, enable_face_masking)
+        return process(video_path, frame_rate, enable_face_masking)
     else:
         raise gr.Error("Please enter a valid video URL")
 
@@ -116,9 +124,8 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
         
         **How it works:**
         1. Upload a video file or enter a YouTube URL
-        2. Choose the algorithm (KNN or MOG2)
-        3. Select how many frames to skip (frame rate)
-        4. Click to process and download your PDF!
+        2. Select how many frames to skip (frame rate)
+        3. Click to process and download your PDF!
         
         **Note:** Processing takes time (~half the video length), please be patient!
         """
@@ -126,18 +133,10 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
     
     with gr.Row():
         with gr.Column():
-            # Algorithm choice
-            bg_type = gr.Radio(
-                choices=["KNN", "GMG"],
-                value="MOG2",
-                label="Algorithm",
-                info="Choose background subtraction algorithm"
-            )
-            
             # Frame rate selection
             frame_rate = gr.Slider(
                 minimum=1,
-                maximum=30,
+                maximum=20,
                 value=1,
                 step=1,
                 label="Frame Rate",
@@ -166,28 +165,17 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
             # Output
             file_output = gr.File(label="📄 Download PDF Result")
     
-    # Examples
-    gr.Markdown("### 📚 Try These Examples")
-    gr.Examples(
-        examples=[
-            ["https://www.youtube.com/watch?v=bfmFfD2RIcg", "GMG", 1, True],
-            ["https://www.youtube.com/watch?v=EEo10bgsh0k", "KNN", 2, True],
-        ],
-        inputs=[file_url, bg_type, frame_rate, face_masking],
-        label="Sample Videos"
-    )
-    
     # Connect events
     file_url.submit(
         process_via_url,
-        inputs=[file_url, bg_type, frame_rate, face_masking],
-        outputs=file_output
-    )
-    
-    upload_button.upload(
-        process_file,
-        inputs=[upload_button, bg_type, frame_rate, face_masking],
+        inputs=[file_url, frame_rate, face_masking],
         outputs=file_output
     )
 
-#
+    upload_button.upload(
+        process_file,
+        inputs=[upload_button, frame_rate, face_masking],
+        outputs=file_output
+    )
+
+demo.queue().launch()

@@ -24,10 +24,10 @@ print(f"\n1. Capturing slides to: {output_dir}")
 capture_slides_bg_modeling(
     video_path,
     output_dir,
-    type_bgsub="GMG",
+    type_bgsub="KNN",
     frame_rate=1,
     history=FRAME_BUFFER_HISTORY,
-    threshold=DEC_THRESH,
+    threshold=DIST_THRESH,
     MIN_PERCENT_THRESH=MIN_PERCENT,
     MAX_PERCENT_THRESH=MAX_PERCENT,
 )

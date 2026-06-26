@@ -29,8 +29,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--type",
         help="type of background subtraction to be used",
-        default="GMG",
-        choices=["Frame_Diff", "GMG", "KNN"],
+        default="KNN",
+        choices=["Frame_Diff", "KNN"],
         type=str,
     )
     parser.add_argument(
@@ -125,10 +125,7 @@ if __name__ == "__main__":
     if type_bg_sub.lower() == "frame_diff":
         capture_slides_frame_diff(video_path, output_dir_path, frame_rate=frame_rate)
     else:
-        if type_bg_sub.lower() == "gmg":
-            thresh = DEC_THRESH
-        elif type_bg_sub.lower() == "knn":
-            thresh = DIST_THRESH
+        thresh = DIST_THRESH
 
         capture_slides_bg_modeling(
             video_path,

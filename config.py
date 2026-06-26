@@ -8,10 +8,6 @@ DOWNLOAD_DIR = "downloads"
 FRAME_BUFFER_HISTORY = 15
 # Length of the frame buffer history to model background.
 
-DEC_THRESH = 0.75
-# GMG threshold value (GMG is deprecated in newer OpenCV versions).
-# Now using MOG2 as alternative with varThreshold parameter.
-
 DIST_THRESH = 100
 # KNN threshold on the squared distance between the pixel and the sample
 # to decide whether a pixel is close to that sample.

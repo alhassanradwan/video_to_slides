@@ -1,5 +1,6 @@
 import os
 import cv2
+import numpy as np
 import imagehash
 from collections import deque
 from PIL import Image
@@ -43,7 +44,15 @@ def cv2_frame_to_pil(frame):
 
 
 def load_image_cv2(image_path):
-    frame = cv2.imread(image_path)
+    # cv2.imread() fails on non-ASCII paths (e.g. Arabic) on Windows because it
+    # uses the ANSI file API and returns None. Read the bytes with Python's
+    # open() (which handles Unicode paths) and decode them in memory instead.
+    try:
+        with open(image_path, "rb") as f:
+            buffer = np.frombuffer(f.read(), dtype=np.uint8)
+        frame = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    except Exception:
+        frame = None
 
     if frame is None:
         raise ValueError(f"Unable to read image file: {image_path}")

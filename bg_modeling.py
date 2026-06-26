@@ -22,18 +22,13 @@ def capture_slides_bg_modeling(
         bg_sub = cv2.createBackgroundSubtractorKNN(
             history=history, dist2Threshold=threshold, detectShadows=False
         )
-    elif type_bgsub.upper() == "GMG":
-        # GMG is deprecated in newer OpenCV, use MOG2 as alternative
-        bg_sub = cv2.createBackgroundSubtractorMOG2(
-            history=history, varThreshold=threshold, detectShadows=False
-        )
     else:
         print(f"Unknown background subtractor type: {type_bgsub}")
-        print("Defaulting to MOG2...")
-        bg_sub = cv2.createBackgroundSubtractorMOG2(
-            history=history, detectShadows=False
+        print("Defaulting to KNN...")
+        bg_sub = cv2.createBackgroundSubtractorKNN(
+            history=history, dist2Threshold=threshold, detectShadows=False
         )
-    
+
 
     capture_frame = False
     screenshots_count = 0

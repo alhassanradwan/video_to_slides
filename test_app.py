@@ -10,10 +10,10 @@ from utils import create_output_directory
 
 
 def test_bg_modeling():
-    """Test if both KNN and GMG algorithms are available."""
-    print("Testing Background Modeling Algorithms...")
+    """Test if the KNN algorithm is available."""
+    print("Testing Background Modeling Algorithm...")
     print("=" * 50)
-    
+
     # Test KNN
     print("\n1. Testing KNN algorithm...")
     try:
@@ -24,18 +24,7 @@ def test_bg_modeling():
         print("   ✓ KNN algorithm is available!")
     except Exception as e:
         print(f"   ✗ KNN error: {e}")
-    
-    # Test GMG/MOG2
-    print("\n2. Testing GMG/MOG2 algorithm...")
-    try:
-        import cv2
-        bg_sub = cv2.createBackgroundSubtractorMOG2(
-            history=15, varThreshold=0.75, detectShadows=False
-        )
-        print("   ✓ GMG/MOG2 algorithm is available!")
-    except Exception as e:
-        print(f"   ✗ GMG/MOG2 error: {e}")
-    
+
     print("\n" + "=" * 50)
 
 

@@ -13,14 +13,14 @@ from imutils import paths
 
 def sanitize_file_name(string):
     """
-    Sanitize filename to be safe for Windows filesystem.
-    Keeps alphanumeric, spaces, underscores, and hyphens.
+    Sanitize filename to be safe for both the Windows filesystem and download
+    URLs. Keeps alphanumeric, spaces, underscores, and hyphens.
     Replaces problematic characters with underscores.
     """
-    # Remove or replace characters that are problematic in Windows paths
-    # Keep: letters, numbers, spaces, underscores, hyphens
-    # Replace everything else with underscore
-    sanitized_string = re.sub(r'[<>:"/\\|?*]', '_', string)
+    # Replace characters that are problematic in Windows paths AND in URLs.
+    # '#', '%', '&' are legal on disk but break download links when served by
+    # the browser (e.g. '#' starts a URL fragment, truncating the request).
+    sanitized_string = re.sub(r'[<>:"/\\|?*#%&]', '_', string)
     
     # Replace multiple spaces/underscores with single underscore
     sanitized_string = re.sub(r'[\s_]+', '_', sanitized_string)

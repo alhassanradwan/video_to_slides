@@ -112,12 +112,6 @@ try:
 except Exception as e:
     print(f"✗ KNN: {e}")
 
-try:
-    bg_mog2 = cv2.createBackgroundSubtractorMOG2(history=15, varThreshold=0.75, detectShadows=False)
-    print("✓ MOG2 Background Subtractor (GMG alternative)")
-except Exception as e:
-    print(f"✗ MOG2: {e}")
-
 print("=" * 50)
 print("\n✅ All dependencies are installed and working!")
 print("\nYou can now run the app with: python app.py")
