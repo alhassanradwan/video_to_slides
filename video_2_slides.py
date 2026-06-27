@@ -136,6 +136,7 @@ if __name__ == "__main__":
             threshold=thresh,
             MIN_PERCENT_THRESH=MIN_PERCENT,
             MAX_PERCENT_THRESH=MAX_PERCENT,
+            enable_face_masking=args.face_masking,
         )
 
     # Perform post-processing using difference hashing technique to remove duplicate slides.

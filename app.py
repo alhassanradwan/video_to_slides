@@ -41,6 +41,7 @@ def process(video_path, frame_rate, enable_face_masking):
         threshold=thresh,
         MIN_PERCENT_THRESH=MIN_PERCENT,
         MAX_PERCENT_THRESH=MAX_PERCENT,
+        enable_face_masking=enable_face_masking,
     )
 
     # DEBUG: Check files immediately after capture
@@ -146,7 +147,7 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
             face_masking = gr.Checkbox(
                 value=ENABLE_FACE_MASKING,
                 label="Enable face masking",
-                info="Mask faces only when comparing slides to reduce duplicate mismatches"
+                info="Turn ON for videos with a presenter webcam: ignores the webcam's motion so slides get captured, and masks the face when comparing slides. Leave OFF for plain slide-only videos."
             )
         
         with gr.Column():
