@@ -19,9 +19,11 @@ from config import (
 )
 
 from face_masking import (
-    mask_faces_for_comparison,
-    mask_faces_for_pair_comparison,
+    detect_face_boxes,
+    mask_face_boxes,
 )
+
+from bg_modeling import expand_face_to_webcam_roi
 
 
 # This file runs after screenshots are already extracted.
@@ -76,46 +78,52 @@ def resize_keep_aspect(frame, resize_width=640):
     )
 
 
-def prepare_single_frame_for_phash(frame, enable_face_masking=ENABLE_FACE_MASKING):
-    """
-    Prepare one frame before pHash comparison.
-    If face masking is enabled, the face area is masked only in this comparison copy.
-    """
-
-    if not enable_face_masking:
-        return frame
-
-    masked_frame, _ = mask_faces_for_comparison(
-        frame,
-        detector_backend=FACE_DETECTOR_BACKEND,
-        expand_percentage=FACE_MASK_EXPAND_PERCENT,
-        fill_color=FACE_MASK_FILL_COLOR,
-    )
-
-    return masked_frame
-
-
-def prepare_pair_for_ssim(
+def prepare_pair_for_comparison(
     frame_a,
     frame_b,
     enable_face_masking=ENABLE_FACE_MASKING,
 ):
     """
-    Prepare two frames before SSIM comparison.
-    The union of face boxes from both frames is masked on both frames.
-    This makes SSIM ignore face/webcam changes more fairly.
+    Prepare two frames before comparison. Used for BOTH the pHash and the SSIM
+    stage so they always see the same masked region.
+
+    Why a pair (not per-image): we compare two images, so the masked area must
+    be identical on both. Masking each frame independently puts the black box in
+    a slightly different spot per frame (the presenter moves), which makes the
+    mask itself a difference and breaks duplicate detection.
+
+    Why the expanded webcam ROI (not just the face): the face box covers only
+    the face. The moving body, chair and animated corner dials inside/around the
+    webcam panel still differ between captures. Expanding each face box to the
+    full webcam panel (the same logic used during capture) hides all of it.
+
+    Steps:
+      1. Detect faces in both frames.
+      2. Expand every detection to its full webcam panel.
+      3. Mask the UNION of all those panels on BOTH frames.
     """
 
     if not enable_face_masking:
         return frame_a, frame_b
 
-    masked_a, masked_b, _ = mask_faces_for_pair_comparison(
+    boxes_a = detect_face_boxes(
         frame_a,
+        detector_backend=FACE_DETECTOR_BACKEND,
+        expand_percentage=FACE_MASK_EXPAND_PERCENT,
+    )
+    boxes_b = detect_face_boxes(
         frame_b,
         detector_backend=FACE_DETECTOR_BACKEND,
         expand_percentage=FACE_MASK_EXPAND_PERCENT,
-        fill_color=FACE_MASK_FILL_COLOR,
     )
+
+    union_rois = (
+        [expand_face_to_webcam_roi(box, frame_a.shape) for box in boxes_a]
+        + [expand_face_to_webcam_roi(box, frame_b.shape) for box in boxes_b]
+    )
+
+    masked_a = mask_face_boxes(frame_a, union_rois, fill_color=FACE_MASK_FILL_COLOR)
+    masked_b = mask_face_boxes(frame_b, union_rois, fill_color=FACE_MASK_FILL_COLOR)
 
     return masked_a, masked_b
 
@@ -181,25 +189,25 @@ def are_images_duplicate(
         print(f"ERROR loading images: {str(e)}")
         raise
 
+    # Mask the webcam panel ONCE for this pair (union of both frames' expanded
+    # ROIs, painted on both frames). Reused for both the pHash and SSIM stages
+    # so they always see the same masked region and faces are detected only once.
+    frame_a_masked, frame_b_masked = prepare_pair_for_comparison(
+        frame_a_original,
+        frame_b_original,
+        enable_face_masking=enable_face_masking,
+    )
+
     # Stage 1: pHash comparison
     try:
-        frame_a_for_hash = prepare_single_frame_for_phash(
-            frame_a_original,
-            enable_face_masking=enable_face_masking,
-        )
-        frame_b_for_hash = prepare_single_frame_for_phash(
-            frame_b_original,
-            enable_face_masking=enable_face_masking,
-        )
-
         hash_a = calculate_image_hash(
-            frame_a_for_hash,
+            frame_a_masked,
             hash_size=hash_size,
             hashfunc=hashfunc,
         )
 
         hash_b = calculate_image_hash(
-            frame_b_for_hash,
+            frame_b_masked,
             hash_size=hash_size,
             hashfunc=hashfunc,
         )
@@ -223,15 +231,9 @@ def are_images_duplicate(
             "ssim_score": None,
         }
 
-    # Stage 2: SSIM only when pHash is uncertain
+    # Stage 2: SSIM only when pHash is uncertain (reuse the same masked frames)
     try:
-        frame_a_for_ssim, frame_b_for_ssim = prepare_pair_for_ssim(
-            frame_a_original,
-            frame_b_original,
-            enable_face_masking=enable_face_masking,
-        )
-
-        ssim_score = calculate_ssim_score(frame_a_for_ssim, frame_b_for_ssim)
+        ssim_score = calculate_ssim_score(frame_a_masked, frame_b_masked)
 
         is_duplicate = ssim_score >= SSIM_SAME_THRESHOLD
 

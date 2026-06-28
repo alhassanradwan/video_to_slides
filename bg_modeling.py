@@ -5,29 +5,62 @@ from tqdm import tqdm
 from utils import resize_image_frame
 
 
-def _extend_box_to_corner(box, frame_w, frame_h):
-    """
-    A webcam/face overlay is usually anchored to a corner, but face detection
-    only finds the face itself. Extend the detected box out to its nearest frame
-    corner so the whole webcam panel (shoulders, chair, background) is ignored,
-    not just the face. Centered boxes are left unchanged.
-    """
-    x, y, w, h = box
-    cx, cy = x + w / 2.0, y + h / 2.0
+def expand_face_to_webcam_roi(
+    face_box,
+    frame_shape,
+    left_ratio=1.3,
+    right_ratio=1.3,
+    top_ratio=0.4,
+    bottom_ratio=0.8,
+    min_w_frac=0.12,
+    min_h_frac=0.16,
+    max_w_frac=0.45,
+    max_h_frac=0.55,
+):
+    x, y, w, h = face_box
+    frame_h, frame_w = frame_shape[:2]
 
-    near_x_edge = cx < 0.35 * frame_w or cx > 0.65 * frame_w
-    near_y_edge = cy < 0.35 * frame_h or cy > 0.65 * frame_h
-    if not (near_x_edge and near_y_edge):
-        return box
+    x0 = x - left_ratio * w
+    x1 = x + w + right_ratio * w
+    y0 = y - top_ratio * h
+    y1 = y + h + bottom_ratio * h
 
-    if cx > frame_w / 2.0:
-        x0, x1 = x, frame_w           # extend right
-    else:
-        x0, x1 = 0, x + w             # extend left
-    if cy > frame_h / 2.0:
-        y0, y1 = y, frame_h           # extend down
-    else:
-        y0, y1 = 0, y + h             # extend up
+    roi_w = x1 - x0
+    roi_h = y1 - y0
+
+    min_roi_w = min_w_frac * frame_w
+    min_roi_h = min_h_frac * frame_h
+
+    if roi_w < min_roi_w:
+        cx = (x0 + x1) / 2
+        x0 = cx - min_roi_w / 2
+        x1 = cx + min_roi_w / 2
+
+    if roi_h < min_roi_h:
+        cy = (y0 + y1) / 2
+        y0 = cy - min_roi_h / 2
+        y1 = cy + min_roi_h / 2
+
+    max_roi_w = max_w_frac * frame_w
+    max_roi_h = max_h_frac * frame_h
+
+    roi_w = x1 - x0
+    roi_h = y1 - y0
+
+    if roi_w > max_roi_w:
+        cx = (x0 + x1) / 2
+        x0 = cx - max_roi_w / 2
+        x1 = cx + max_roi_w / 2
+
+    if roi_h > max_roi_h:
+        cy = (y0 + y1) / 2
+        y0 = cy - max_roi_h / 2
+        y1 = cy + max_roi_h / 2
+
+    x0 = max(0, int(x0))
+    y0 = max(0, int(y0))
+    x1 = min(frame_w, int(x1))
+    y1 = min(frame_h, int(y1))
 
     return (x0, y0, x1 - x0, y1 - y0)
 
@@ -68,6 +101,8 @@ def capture_slides_bg_modeling(
     face_expand = 0
     ignore_boxes = []
     processed_count = 0
+    quiet_roi_count = 0     # consecutive frames where ROI had no motion
+    QUIET_ROI_FRAMES = 10   # how many quiet frames before we re-detect
 
     if detect_faces:
         try:
@@ -111,10 +146,11 @@ def capture_slides_bg_modeling(
         # Resize the frame keeping aspect ratio.
         frame = resize_image_frame(frame, resize_width=640)
 
-        # Periodically (re)detect the webcam/face region so we can ignore its
-        # motion. Detection is done on the resized frame, so the boxes already
-        # match the foreground-mask coordinates.
-        if detect_faces:
+        # Detect the webcam/face region once and reuse it for the whole video.
+        # The presenter's panel is always in the same corner, so there is no need
+        # to re-detect on every frame. We keep trying every face_detect_interval
+        # processed frames until a face is found, then stop entirely.
+        if detect_faces and not ignore_boxes:
             if processed_count % face_detect_interval == 0:
                 boxes = detect_face_boxes(
                     frame,
@@ -129,15 +165,34 @@ def capture_slides_bg_modeling(
                     if b[2] * b[3] < 0.85 * w_f * h_f
                 ]
                 if boxes:
-                    # Extend each face box to its nearest corner so the whole
-                    # webcam panel is ignored, not just the face.
                     ignore_boxes = [
-                        _extend_box_to_corner(b, w_f, h_f) for b in boxes
+                        expand_face_to_webcam_roi(b, frame.shape) for b in boxes
                     ]
+                    print(f"Webcam region locked at frame {frame_no} — will not re-detect.")
             processed_count += 1
 
         # Apply each frame through the background subtractor.
         fg_mask = bg_sub.apply(frame)
+
+        # When face masking is on and a webcam ROI is locked, peek at motion
+        # inside it BEFORE erasing. If the ROI stays quiet for QUIET_ROI_FRAMES
+        # consecutive frames the webcam has moved — clear the box so the initial
+        # detection loop above will search for the new position.
+        if detect_faces and ignore_boxes:
+            roi_has_motion = False
+            for (x, y, w, h) in ignore_boxes:
+                crop = fg_mask[y:y + h, x:x + w]
+                if crop.size > 0 and cv2.countNonZero(crop) / crop.size * 100 > 0.5:
+                    roi_has_motion = True
+                    break
+            if roi_has_motion:
+                quiet_roi_count = 0
+            else:
+                quiet_roi_count += 1
+                if quiet_roi_count >= QUIET_ROI_FRAMES:
+                    print(f"Webcam gone from ROI at frame {frame_no} — re-detecting.")
+                    ignore_boxes = []
+                    quiet_roi_count = 0
 
         # Zero out the webcam/face region so its constant motion does not stop
         # the slide area from being detected as "settled".

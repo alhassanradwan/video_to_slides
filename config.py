@@ -35,7 +35,7 @@ HASH_SIZE = 12
 HASH_FUNC = "phash"
 # Default hash function to use for image hashing.
 
-HASH_BUFFER_HISTORY = 5
+HASH_BUFFER_HISTORY = 3
 # Number of previous unique image hashes used to find duplicate images.
 
 HASH_FUNC_DICT = {
@@ -69,9 +69,10 @@ FACE_MASK_FILL_COLOR = (0, 0, 0)
 # ----------------------------------------------------
 # -------------- Slide similarity comparison ---------------------
 
-PHASH_SAME_THRESHOLD = 5
+PHASH_SAME_THRESHOLD = 8
 # If pHash distance is <= this value, consider images the same slide directly.
 # Lower value = more strict (images must be more similar to be considered duplicates)
+# Raised from 5 to 8 to absorb animated background drift between captures of the same slide.
 
 PHASH_DIFFERENT_THRESHOLD = 15
 # If pHash distance is >= this value, consider images different directly.
