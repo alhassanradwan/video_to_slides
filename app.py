@@ -11,6 +11,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 import gradio as gr
 import os
+import time
 import validators
 from imutils import paths
 from config import *
@@ -31,7 +32,14 @@ def process(video_path, frame_rate, enable_face_masking):
 
     thresh = DIST_THRESH
 
+    # Lightweight stage timing. perf_counter() costs microseconds, so it does
+    # not slow the pipeline; the summary is printed at the very end (after the
+    # PDF already exists).
+    timings = {}
+    t_start = time.perf_counter()
+
     # Process video using background modeling
+    _t = time.perf_counter()
     capture_slides_bg_modeling(
         video_path,
         output_dir_path,
@@ -43,6 +51,7 @@ def process(video_path, frame_rate, enable_face_masking):
         MAX_PERCENT_THRESH=MAX_PERCENT,
         enable_face_masking=enable_face_masking,
     )
+    timings["1. Capture (frame extraction)"] = time.perf_counter() - _t
 
     # DEBUG: Check files immediately after capture
     print("*** DEBUG: Files immediately after video capture ***")
@@ -57,14 +66,16 @@ def process(video_path, frame_rate, enable_face_masking):
 
     # Remove duplicate slides using default settings
     diff_threshold = int(HASH_SIZE * HASH_SIZE * (100 - SIM_THRESHOLD) / 100)
+    _t = time.perf_counter()
     remove_duplicates(
-        output_dir_path, 
-        HASH_SIZE, 
-        HASH_FUNC_DICT[HASH_FUNC], 
-        HASH_BUFFER_HISTORY, 
+        output_dir_path,
+        HASH_SIZE,
+        HASH_FUNC_DICT[HASH_FUNC],
+        HASH_BUFFER_HISTORY,
         diff_threshold,
         enable_face_masking=enable_face_masking,
     )
+    timings["2. Duplicate removal"] = time.perf_counter() - _t
 
     # DEBUG: Check what images exist before PDF conversion
     print("*** DEBUG: Checking images before PDF conversion ***")
@@ -89,13 +100,26 @@ def process(video_path, frame_rate, enable_face_masking):
     if len(image_list) == 0:
         raise ValueError(f"No images found in {output_dir_path} to convert to PDF")
     
+    _t = time.perf_counter()
     convert_slides_to_pdf(output_dir_path, pdf_path)
+    timings["3. PDF conversion"] = time.perf_counter() - _t
 
     # Clean up temporary files AFTER PDF is created
     os.remove(video_path)
     for image_path in paths.list_images(output_dir_path):
         os.remove(image_path)
-    
+
+    # Print timing summary AFTER the PDF is ready, so it adds nothing to the run.
+    total = time.perf_counter() - t_start
+    print("\n" + "=" * 44)
+    print("TIMING SUMMARY (per stage)")
+    print("=" * 44)
+    for name, secs in timings.items():
+        print(f"  {name:<32}: {secs:8.2f} s")
+    print("-" * 44)
+    print(f"  {'TOTAL':<32}: {total:8.2f} s")
+    print("=" * 44 + "\n")
+
     return pdf_path
 
 
@@ -137,7 +161,7 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
             # Frame rate selection
             frame_rate = gr.Slider(
                 minimum=1,
-                maximum=20,
+                maximum=30,
                 value=1,
                 step=1,
                 label="Frame Rate",
