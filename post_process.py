@@ -137,6 +137,7 @@ def calculate_image_hash(frame, hash_size=12, hashfunc=imagehash.phash):
     return hashfunc(pil_image, hash_size=hash_size)
 
 
+
 def calculate_ssim_score(frame_a, frame_b, resize_width=SSIM_RESIZE_WIDTH):
     """
     Calculate SSIM/skimage similarity between two OpenCV BGR images.
