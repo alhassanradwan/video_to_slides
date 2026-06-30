@@ -143,7 +143,7 @@ def process_via_url(url, frame_rate, enable_face_masking, enable_teams_crop):
             raise gr.Error("An error occurred while downloading the video, please try again later")
         return process(video_path, frame_rate, enable_face_masking, enable_teams_crop)
     else:
-        raise gr.Error("Please enter a valid video URL")
+        raise gr.Error("Please upload a video file.")
 
 
 # Simple Gradio Interface with minimal options
@@ -191,8 +191,8 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
             # Video input options
             gr.Markdown("### Upload Video")
             file_url = gr.Textbox(
-                placeholder="Enter YouTube URL or video link...",
-                label="Video URL",
+                placeholder="upload a video file",
+                label="Upload Video",
                 lines=1
             )
             upload_button = gr.UploadButton(
