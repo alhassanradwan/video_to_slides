@@ -75,6 +75,8 @@ def capture_slides_bg_modeling(
     MAX_PERCENT_THRESH,
     frame_rate=1,
     enable_face_masking=False,
+    enable_teams_crop=False,
+    teams_crop_keep_fraction=0.83,
     face_detect_interval=20,
 ):
     print(f"Using {type_bgsub} for Background Modeling...")
@@ -150,6 +152,13 @@ def capture_slides_bg_modeling(
         ret, frame = cap.retrieve()
         if not ret:
             break
+
+        # Teams mode: drop the right participant sidebar BEFORE any processing,
+        # so it affects both motion detection and the saved slide.
+        if enable_teams_crop:
+            cut_x = int(round(teams_crop_keep_fraction * frame.shape[1]))
+            cut_x = max(1, min(frame.shape[1], cut_x))
+            frame = frame[:, :cut_x]
 
         # Create a copy of the original frame.
         orig_frame = frame.copy()

@@ -1,4 +1,10 @@
 import sys
+import os
+
+# Force CPU-only execution: hide the GPU from PyTorch / TensorFlow / ultralytics
+# so DeepFace/YOLO face detection runs on CPU too. Must be set before any of
+# those libraries are imported (they load via bg_modeling / post_process below).
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 
 # Force UTF-8 output so videos with non-ASCII names (e.g. Arabic) don't crash
 # the pipeline on print(). The default Windows console codec (cp1252) cannot
@@ -10,7 +16,6 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 import gradio as gr
-import os
 import time
 import validators
 from imutils import paths
@@ -21,7 +26,7 @@ from post_process import remove_duplicates
 from utils import create_output_directory, convert_slides_to_pdf, get_video_name, sanitize_file_name
 
 
-def process(video_path, frame_rate, enable_face_masking):
+def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
     """
     Simplified processing function with only essential parameters.
     Uses default values from config for other settings.
@@ -50,6 +55,8 @@ def process(video_path, frame_rate, enable_face_masking):
         MIN_PERCENT_THRESH=MIN_PERCENT,
         MAX_PERCENT_THRESH=MAX_PERCENT,
         enable_face_masking=enable_face_masking,
+        enable_teams_crop=enable_teams_crop,
+        teams_crop_keep_fraction=TEAMS_CROP_KEEP_FRACTION,
     )
     timings["1. Capture (frame extraction)"] = time.perf_counter() - _t
 
@@ -123,18 +130,18 @@ def process(video_path, frame_rate, enable_face_masking):
     return pdf_path
 
 
-def process_file(file_obj, frame_rate, enable_face_masking):
+def process_file(file_obj, frame_rate, enable_face_masking, enable_teams_crop):
     """Process uploaded video file."""
-    return process(file_obj.name, frame_rate, enable_face_masking)
+    return process(file_obj.name, frame_rate, enable_face_masking, enable_teams_crop)
 
 
-def process_via_url(url, frame_rate, enable_face_masking):
+def process_via_url(url, frame_rate, enable_face_masking, enable_teams_crop):
     """Process video from URL."""
     if validators.url(url):
         video_path = download_video(url)
         if video_path is None:
             raise gr.Error("An error occurred while downloading the video, please try again later")
-        return process(video_path, frame_rate, enable_face_masking)
+        return process(video_path, frame_rate, enable_face_masking, enable_teams_crop)
     else:
         raise gr.Error("Please enter a valid video URL")
 
@@ -173,6 +180,12 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
                 label="Enable face masking",
                 info="Turn ON for videos with a presenter webcam: ignores the webcam's motion so slides get captured, and masks the face when comparing slides. Leave OFF for plain slide-only videos."
             )
+
+            teams_mode = gr.Checkbox(
+                value=ENABLE_TEAMS_CROP,
+                label="Teams mode (crop sidebar)",
+                info="Turn ON for Teams meeting recordings: crops the right participant panel off every frame so its motion doesn't block capture and it doesn't appear in slides."
+            )
         
         with gr.Column():
             # Video input options
@@ -193,13 +206,13 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
     # Connect events
     file_url.submit(
         process_via_url,
-        inputs=[file_url, frame_rate, face_masking],
+        inputs=[file_url, frame_rate, face_masking, teams_mode],
         outputs=file_output
     )
 
     upload_button.upload(
         process_file,
-        inputs=[upload_button, frame_rate, face_masking],
+        inputs=[upload_button, frame_rate, face_masking, teams_mode],
         outputs=file_output
     )
 

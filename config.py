@@ -66,6 +66,17 @@ FACE_MASK_FILL_COLOR = (0, 0, 0)
 # BGR color used by OpenCV to fill the face area in the comparison copy.
 # (0, 0, 0) = black.
 
+# -------------- Teams sidebar cropping ---------------------
+
+ENABLE_TEAMS_CROP = False
+# If True, crop the Teams participant sidebar (right side) off every frame
+# before processing. Removes the constantly-moving participant tiles (which
+# otherwise keep motion high and block capture) and keeps them out of slides.
+
+TEAMS_CROP_KEEP_FRACTION = 0.83
+# Fraction of the frame WIDTH to keep from the left. The rest (the right
+# sidebar) is dropped. 0.83 = keep left 83% (verified on a Teams screenshot).
+
 # ----------------------------------------------------
 # -------------- Slide similarity comparison ---------------------
 
