@@ -17,10 +17,8 @@ for _stream in (sys.stdout, sys.stderr):
 
 import gradio as gr
 import time
-import validators
 from imutils import paths
 from config import *
-from download_video import download_video
 from bg_modeling import capture_slides_bg_modeling
 from post_process import remove_duplicates
 from utils import create_output_directory, convert_slides_to_pdf, get_video_name, sanitize_file_name
@@ -45,10 +43,9 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
 
     # Process video using background modeling
     _t = time.perf_counter()
-    capture_slides_bg_modeling(
+    webcam_rois = capture_slides_bg_modeling(
         video_path,
         output_dir_path,
-        type_bgsub=bg_type,
         frame_rate=frame_rate,
         history=FRAME_BUFFER_HISTORY,
         threshold=thresh,
@@ -81,6 +78,7 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
         HASH_BUFFER_HISTORY,
         diff_threshold,
         enable_face_masking=enable_face_masking,
+        webcam_roi_fractions=webcam_rois,
     )
     timings["2. Duplicate removal"] = time.perf_counter() - _t
 
@@ -135,17 +133,6 @@ def process_file(file_obj, frame_rate, enable_face_masking, enable_teams_crop):
     return process(file_obj.name, frame_rate, enable_face_masking, enable_teams_crop)
 
 
-def process_via_url(url, frame_rate, enable_face_masking, enable_teams_crop):
-    """Process video from URL."""
-    if validators.url(url):
-        video_path = download_video(url)
-        if video_path is None:
-            raise gr.Error("An error occurred while downloading the video, please try again later")
-        return process(video_path, frame_rate, enable_face_masking, enable_teams_crop)
-    else:
-        raise gr.Error("Please upload a video file.")
-
-
 # Simple Gradio Interface with minimal options
 with gr.Blocks(title="Video to Slides Converter") as demo:
     gr.Markdown(
@@ -155,7 +142,7 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
         Convert your video presentation into PDF slides automatically.
         
         **How it works:**
-        1. Upload a video file or enter a YouTube URL
+        1. Upload a video file
         2. Select how many frames to skip (frame rate)
         3. Click to process and download your PDF!
         
@@ -190,13 +177,8 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
         with gr.Column():
             # Video input options
             gr.Markdown("### Upload Video")
-            file_url = gr.Textbox(
-                placeholder="upload a video file",
-                label="Upload Video",
-                lines=1
-            )
             upload_button = gr.UploadButton(
-                "📁 Or Browse Local File",
+                "📁 Upload Video File",
                 file_types=["video"]
             )
             
@@ -204,12 +186,6 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
             file_output = gr.File(label="📄 Download PDF Result")
     
     # Connect events
-    file_url.submit(
-        process_via_url,
-        inputs=[file_url, frame_rate, face_masking, teams_mode],
-        outputs=file_output
-    )
-
     upload_button.upload(
         process_file,
         inputs=[upload_button, frame_rate, face_masking, teams_mode],

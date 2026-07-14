@@ -1,3 +1,15 @@
+"""
+Finds the presenter's face / webcam box in a frame and blacks it out.
+Just a small wrapper around DeepFace so the rest of the code doesn't have to
+deal with DeepFace directly.
+
+Two things get used from here:
+  detect_face_boxes -> where are the faces
+  mask_face_boxes   -> paint those boxes black (on a copy)
+
+Detector is "yolov11n" (nano) = the small, fast YOLO model. 
+"""
+
 import cv2
 from deepface import DeepFace
 
@@ -5,25 +17,18 @@ from deepface import DeepFace
 def detect_face_boxes(
     frame,
     detector_backend="yolov11n",
-    expand_percentage=25,
+    expand_percentage=25, #this makes the box around the face grows symmetrically around the face.
 ):
-    """
-    Detect faces in an OpenCV BGR frame using DeepFace.
-
-    Returns:
-        List of boxes in format:
-        [(x, y, w, h), ...]
-    """
-
+    # Detect faces and return their boxes as a list of (x, y, w, h).
     height, width = frame.shape[:2]
 
     try:
         face_objs = DeepFace.extract_faces(
             img_path=frame,
             detector_backend=detector_backend,
-            enforce_detection=False,
-            align=False,
-            expand_percentage=expand_percentage,
+            enforce_detection=False,              # don't crash when there's no face
+            align=False,                          # we only need the box, not an aligned face
+            expand_percentage=expand_percentage,  # grow the box a bit for edges
         )
     except Exception as e:
         print("Face detection failed:", str(e))
@@ -31,7 +36,7 @@ def detect_face_boxes(
 
     boxes = []
 
-    for face_obj in face_objs:
+    for face_obj in face_objs:  #loop through every detected face and get the box coordinates
         facial_area = face_obj.get("facial_area", None)
 
         if not facial_area:
@@ -42,9 +47,10 @@ def detect_face_boxes(
         w = int(facial_area.get("w", 0))
         h = int(facial_area.get("h", 0))
 
-        if w <= 0 or h <= 0:
+        if w <= 0 or h <= 0:# throws away junk boxes 
             continue
 
+        # Keep the box inside the frame — the expand above can push it off the edges.
         x = max(0, x)
         y = max(0, y)
         w = min(w, width - x)
@@ -60,14 +66,11 @@ def mask_face_boxes(
     boxes,
     fill_color=(0, 0, 0),
 ):
-    """
-    Return a copy of the frame with detected face boxes masked.
-    This should be used only for comparison, not for final output.
-    """
-
+    # Paint the boxes black on a COPY — we never touch the real slide image.
     masked_frame = frame.copy()
 
     for x, y, w, h in boxes:
+        # thickness=-1 fills the rectangle instead of just outlining it
         cv2.rectangle(
             masked_frame,
             (x, y),
@@ -78,73 +81,4 @@ def mask_face_boxes(
 
     return masked_frame
 
-
-def mask_faces_for_comparison(
-    frame,
-    detector_backend="yolov11n",
-    expand_percentage=25,
-    fill_color=(0, 0, 0),
-):
-    """
-    Detect and mask faces in one frame.
-
-    Use this before pHash comparison when comparing one image independently.
-    """
-
-    boxes = detect_face_boxes(
-        frame,
-        detector_backend=detector_backend,
-        expand_percentage=expand_percentage,
-    )
-
-    masked_frame = mask_face_boxes(
-        frame,
-        boxes,
-        fill_color=fill_color,
-    )
-
-    return masked_frame, boxes
-
-
-def mask_faces_for_pair_comparison(
-    frame_a,
-    frame_b,
-    detector_backend="yolov11n",
-    expand_percentage=25,
-    fill_color=(0, 0, 0),
-):
-    """
-    Detect faces in both frames, then mask the union of both face boxes
-    on both frames.
-
-    This is better for SSIM/skimage pair comparison because both images
-    ignore the same regions.
-    """
-
-    boxes_a = detect_face_boxes(
-        frame_a,
-        detector_backend=detector_backend,
-        expand_percentage=expand_percentage,
-    )
-
-    boxes_b = detect_face_boxes(
-        frame_b,
-        detector_backend=detector_backend,
-        expand_percentage=expand_percentage,
-    )
-
-    all_boxes = boxes_a + boxes_b
-
-    masked_a = mask_face_boxes(
-        frame_a,
-        all_boxes,
-        fill_color=fill_color,
-    )
-
-    masked_b = mask_face_boxes(
-        frame_b,
-        all_boxes,
-        fill_color=fill_color,
-    )
-
-    return masked_a, masked_b, all_boxes
+######################################################

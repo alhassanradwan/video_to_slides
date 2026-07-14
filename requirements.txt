@@ -6,8 +6,6 @@ six
 ImageHash
 img2pdf
 imutils
-pytube
-validators
 requests
 tqdm
 scikit-image
