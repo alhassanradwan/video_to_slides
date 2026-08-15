@@ -11,7 +11,7 @@ os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 # encode such characters and raises UnicodeEncodeError.
 for _stream in (sys.stdout, sys.stderr):
     try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
     except Exception:
         pass
 
@@ -20,7 +20,7 @@ import time
 from imutils import paths
 from config import *
 from bg_modeling import capture_slides_bg_modeling
-from post_process import remove_duplicates
+from post_process import remove_duplicates, DEDUP_STATS
 from utils import create_output_directory, convert_slides_to_pdf, get_video_name, sanitize_file_name
 
 
@@ -81,6 +81,11 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
         webcam_roi_fractions=webcam_rois,
     )
     timings["2. Duplicate removal"] = time.perf_counter() - _t
+    # Where dedup's time actually went (filled in by the dedup profiler).
+    dedup_breakdown = {
+        "- pHash": DEDUP_STATS.get("phash_s", 0.0),
+        "- SSIM": DEDUP_STATS.get("ssim_s", 0.0),
+    }
 
     # DEBUG: Check what images exist before PDF conversion
     print("*** DEBUG: Checking images before PDF conversion ***")
@@ -121,6 +126,9 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
     print("=" * 44)
     for name, secs in timings.items():
         print(f"  {name:<32}: {secs:8.2f} s")
+        if name.startswith("2."):
+            for sub_name, sub_secs in dedup_breakdown.items():
+                print(f"    {sub_name:<30}: {sub_secs:8.2f} s")
     print("-" * 44)
     print(f"  {'TOTAL':<32}: {total:8.2f} s")
     print("=" * 44 + "\n")

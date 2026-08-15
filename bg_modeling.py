@@ -98,7 +98,7 @@ def capture_slides_bg_modeling(
     # no screenshots are ever captured.
     detect_faces = enable_face_masking
     detect_face_boxes = None
-    face_backend = None
+    face_backend = ""
     face_expand = 0
     ignore_boxes = []
     processed_count = 0
@@ -178,7 +178,7 @@ def capture_slides_bg_modeling(
         # processed frames until a face is found, then stop entirely.
         if detect_faces and not ignore_boxes:
             if processed_count % face_detect_interval == 0:
-                boxes = detect_face_boxes(
+                boxes = detect_face_boxes(  # type: ignore[misc]
                     frame,
                     detector_backend=face_backend,
                     expand_percentage=face_expand,
@@ -277,7 +277,7 @@ def capture_slides_bg_modeling(
                         # Fallback: Use cv2.imencode + manual file writing
                         _, buffer = cv2.imencode('.jpg', orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
                         with open(out_file_path, 'wb') as f:
-                            f.write(buffer)
+                            f.write(buffer.tobytes())
 
                         if os.path.exists(out_file_path):
                             print(f"Used fallback method to write: {png_filename}")

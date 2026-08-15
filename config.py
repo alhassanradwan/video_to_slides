@@ -2,8 +2,6 @@ import imagehash
 
 # -------------- Initializations ---------------------
 
-DOWNLOAD_DIR = "downloads"
-
 # Background modeling settings
 FRAME_BUFFER_HISTORY = 15
 # Length of the frame buffer history to model background.

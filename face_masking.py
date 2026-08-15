@@ -37,7 +37,7 @@ def detect_face_boxes(
     boxes = []
 
     for face_obj in face_objs:  #loop through every detected face and get the box coordinates
-        facial_area = face_obj.get("facial_area", None)
+        facial_area = face_obj.get("facial_area", None)  # type: ignore[attr-defined]
 
         if not facial_area:
             continue
@@ -81,4 +81,3 @@ def mask_face_boxes(
 
     return masked_frame
 
-######################################################

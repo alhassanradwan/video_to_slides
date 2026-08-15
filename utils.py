@@ -79,8 +79,9 @@ def convert_slides_to_pdf(img_dir, output_path=None):
         print("Output PDF Path:", output_path)
 
     print("Converting captured slide images to PDF...")
+    pdf_bytes = img2pdf.convert(sorted(paths.list_images(img_dir)))
     with open(output_path, "wb") as f:
-        f.write(img2pdf.convert(sorted(paths.list_images(img_dir))))
+        f.write(pdf_bytes)  # type: ignore[arg-type]
 
     print("PDF Created!")
     print("***" * 10, "\n")

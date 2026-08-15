@@ -129,20 +129,6 @@ def _mask_single_frame(frame, enable_face_masking=ENABLE_FACE_MASKING, webcam_ro
     return mask_face_boxes(frame, boxes, fill_color=FACE_MASK_FILL_COLOR)
 
 
-def prepare_pair_for_comparison(
-    frame_a,
-    frame_b,
-    enable_face_masking=ENABLE_FACE_MASKING,
-    webcam_roi_fractions=None,
-):
-    # Kept for the standalone are_images_duplicate() path; the main loop now
-    # masks each frame once via _mask_single_frame.
-    return (
-        _mask_single_frame(frame_a, enable_face_masking, webcam_roi_fractions),
-        _mask_single_frame(frame_b, enable_face_masking, webcam_roi_fractions),
-    )
-
-
 def calculate_image_hash(frame, hash_size=12, hashfunc=imagehash.phash):
     """
     Calculate perceptual hash from an OpenCV BGR frame.
@@ -180,7 +166,7 @@ def calculate_ssim_score(frame_a, frame_b, resize_width=SSIM_RESIZE_WIDTH):
         data_range=255,
     )
 
-    return score
+    return float(score)  # type: ignore[arg-type]
 
 
 def _hash_image_file(image_path, hash_size, hashfunc, enable_face_masking, webcam_roi_fractions):
@@ -239,108 +225,6 @@ def _compare_hashes(hash_a, hash_b, path_a, path_b, enable_face_masking, webcam_
         }
     except Exception as e:
         print(f"ERROR in SSIM stage: {str(e)}")
-        is_duplicate = phash_distance <= 15
-        return is_duplicate, {
-            "decision": "fallback_after_ssim_error",
-            "phash_distance": phash_distance,
-            "ssim_score": None,
-            "error": str(e),
-        }
-
-
-def are_images_duplicate(
-    image_path_a,
-    image_path_b,
-    hash_size=12,
-    hashfunc=imagehash.phash,
-    enable_face_masking=ENABLE_FACE_MASKING,
-    webcam_roi_fractions=None,
-):
-    """
-    Compare two slide screenshots.
-
-    Returns:
-        is_duplicate: bool
-        info: dict
-    """
-
-    DEDUP_STATS["comparisons"] += 1
-    _t = time.perf_counter()
-    try:
-        frame_a_original = load_image_cv2(image_path_a)
-        frame_b_original = load_image_cv2(image_path_b)
-    except Exception as e:
-        print(f"ERROR loading images: {str(e)}")
-        raise
-    DEDUP_STATS["load_s"] += time.perf_counter() - _t
-
-    # Mask the webcam panel ONCE for this pair (union of both frames' expanded
-    # ROIs, painted on both frames). Reused for both the pHash and SSIM stages
-    # so they always see the same masked region and faces are detected only once.
-    _t = time.perf_counter()
-    frame_a_masked, frame_b_masked = prepare_pair_for_comparison(
-        frame_a_original,
-        frame_b_original,
-        enable_face_masking=enable_face_masking,
-        webcam_roi_fractions=webcam_roi_fractions,
-    )
-    DEDUP_STATS["mask_s"] += time.perf_counter() - _t
-
-    # Stage 1: pHash comparison
-    _t = time.perf_counter()
-    try:
-        hash_a = calculate_image_hash(
-            frame_a_masked,
-            hash_size=hash_size,
-            hashfunc=hashfunc,
-        )
-
-        hash_b = calculate_image_hash(
-            frame_b_masked,
-            hash_size=hash_size,
-            hashfunc=hashfunc,
-        )
-
-        phash_distance = hash_a - hash_b
-        DEDUP_STATS["phash_s"] += time.perf_counter() - _t
-    except Exception as e:
-        print(f"ERROR in pHash stage: {str(e)}")
-        raise
-
-    if phash_distance <= PHASH_SAME_THRESHOLD:
-        DEDUP_STATS["duplicate_by_phash"] += 1
-        return True, {
-            "decision": "duplicate_by_phash",
-            "phash_distance": phash_distance,
-            "ssim_score": None,
-        }
-
-    if phash_distance >= PHASH_DIFFERENT_THRESHOLD:
-        DEDUP_STATS["different_by_phash"] += 1
-        return False, {
-            "decision": "different_by_phash",
-            "phash_distance": phash_distance,
-            "ssim_score": None,
-        }
-
-    # Stage 2: SSIM only when pHash is uncertain (reuse the same masked frames)
-    try:
-        _t = time.perf_counter()
-        ssim_score = calculate_ssim_score(frame_a_masked, frame_b_masked)
-        DEDUP_STATS["ssim_s"] += time.perf_counter() - _t
-
-        is_duplicate = ssim_score >= SSIM_SAME_THRESHOLD
-        DEDUP_STATS["duplicate_by_ssim" if is_duplicate else "different_by_ssim"] += 1
-
-        return is_duplicate, {
-            "decision": "duplicate_by_ssim" if is_duplicate else "different_by_ssim",
-            "phash_distance": phash_distance,
-            "ssim_score": ssim_score,
-        }
-    except Exception as e:
-        print(f"ERROR in SSIM stage: {str(e)}")
-        # If SSIM fails, fall back to phash-based decision
-        # Use a conservative middle-ground threshold
         is_duplicate = phash_distance <= 15
         return is_duplicate, {
             "decision": "fallback_after_ssim_error",
