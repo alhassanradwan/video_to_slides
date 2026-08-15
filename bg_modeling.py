@@ -1,8 +1,18 @@
 import cv2
 import os
-import sys
+import imagehash
+from PIL import Image
 from tqdm import tqdm
 from utils import resize_image_frame
+
+JPEG_QUALITY = 75   # quality used for every saved slide
+
+
+def _zero_boxes(image, boxes):
+    # Paint the given (x, y, w, h) boxes black, in place.
+    for (x, y, w, h) in boxes:
+        image[y:y + h, x:x + w] = 0
+    return image
 
 
 def expand_face_to_webcam_roi(
@@ -17,6 +27,12 @@ def expand_face_to_webcam_roi(
     max_w_frac=0.45,
     max_h_frac=0.55,
 ):
+    """
+    We already detected the face, but his hands and shoulders can still move and
+    that motion keeps blocking the frame from being taken. So we expand the box
+    around the face, growing it symmetrically, so it covers the whole webcam
+    panel and not only the face.
+    """
     x, y, w, h = face_box
     frame_h, frame_w = frame_shape[:2]
 
@@ -68,7 +84,6 @@ def expand_face_to_webcam_roi(
 def capture_slides_bg_modeling(
     video_path,
     output_dir_path,
-    type_bgsub,
     history,
     threshold,
     MIN_PERCENT_THRESH,
@@ -79,19 +94,12 @@ def capture_slides_bg_modeling(
     teams_crop_keep_fraction=0.83,
     face_detect_interval=20,
 ):
-    print(f"Using {type_bgsub} for Background Modeling...")
+    print("Using KNN for Background Modeling...")
     print("---" * 10)
 
-    if type_bgsub.upper() == "KNN":
-        bg_sub = cv2.createBackgroundSubtractorKNN(
-            history=history, dist2Threshold=threshold, detectShadows=False
-        )
-    else:
-        print(f"Unknown background subtractor type: {type_bgsub}")
-        print("Defaulting to KNN...")
-        bg_sub = cv2.createBackgroundSubtractorKNN(
-            history=history, dist2Threshold=threshold, detectShadows=False
-        )
+    bg_sub = cv2.createBackgroundSubtractorKNN(
+        history=history, dist2Threshold=threshold, detectShadows=False
+    )
 
     # When face masking is enabled, detect the presenter's webcam/face region and
     # ignore its motion when deciding whether the slide has "settled". Otherwise a
@@ -99,12 +107,13 @@ def capture_slides_bg_modeling(
     # no screenshots are ever captured.
     detect_faces = enable_face_masking
     detect_face_boxes = None
-    face_backend = None
+    face_backend = ""
     face_expand = 0
     ignore_boxes = []
     processed_count = 0
     quiet_roi_count = 0     # consecutive frames where ROI had no motion
     QUIET_ROI_FRAMES = 10   # how many quiet frames before we re-detect
+    webcam_roi_fractions = []   # webcam ROI(s) found here, as (fx,fy,fw,fh); reused by dedup
 
     if detect_faces:
         try:
@@ -121,12 +130,19 @@ def capture_slides_bg_modeling(
     capture_frame = False
     screenshots_count = 0
 
+    # Skip saving a settled frame if it's the same slide we just saved. Runs in
+    # all modes; when a webcam is present its region is masked out first so its
+    # movement doesn't count. Stops the same slide being written to disk repeatedly.
+    last_saved_hash = None
+    SAME_SLIDE_HASH_DIST = 8   # pHash distance <= this = same slide -> skip
+    CAPTURE_HASH_SIZE = 12
+
     # Capture video frames.
     cap = cv2.VideoCapture(video_path)
 
+    # Raise (don't sys.exit) — exiting here would kill the whole Gradio server.
     if not cap.isOpened():
-        print("Unable to open video file: ", video_path)
-        sys.exit()
+        raise ValueError(f"Unable to open video file: {video_path}")
 
     frame_no = 0
     num_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -171,7 +187,7 @@ def capture_slides_bg_modeling(
         # processed frames until a face is found, then stop entirely.
         if detect_faces and not ignore_boxes:
             if processed_count % face_detect_interval == 0:
-                boxes = detect_face_boxes(
+                boxes = detect_face_boxes(  # type: ignore[misc]
                     frame,
                     detector_backend=face_backend,
                     expand_percentage=face_expand,
@@ -187,6 +203,14 @@ def capture_slides_bg_modeling(
                     ignore_boxes = [
                         expand_face_to_webcam_roi(b, frame.shape) for b in boxes
                     ]
+                    # Remember where the webcam is, as fractions of the frame, so
+                    # dedup can black out the same spot later without re-detecting
+                    # (the webcam is in the same place in every saved slide).
+                    fh_lock, fw_lock = frame.shape[:2]
+                    for (bx, by, bw, bh) in ignore_boxes:
+                        frac = (bx / fw_lock, by / fh_lock, bw / fw_lock, bh / fh_lock)
+                        if frac not in webcam_roi_fractions:
+                            webcam_roi_fractions.append(frac)
                     print(f"Webcam region locked at frame {frame_no} — will not re-detect.")
             processed_count += 1
 
@@ -215,10 +239,9 @@ def capture_slides_bg_modeling(
 
         # Zero out the webcam/face region so its constant motion does not stop
         # the slide area from being detected as "settled".
-        for (x, y, w, h) in ignore_boxes:
-            fg_mask[y:y + h, x:x + w] = 0
+        _zero_boxes(fg_mask, ignore_boxes)
 
-        # Compute the percentage of the Foreground mask."
+        # Compute the percentage of the Foreground mask.
         p_non_zero = (cv2.countNonZero(fg_mask) / (1.0 * fg_mask.size)) * 100
 
         # %age of non-zero pixels < MAX_PERCENT_THRESH, implies motion has stopped.
@@ -226,30 +249,47 @@ def capture_slides_bg_modeling(
         if p_non_zero < MAX_PERCENT_THRESH and not capture_frame:
             capture_frame = True
 
-            screenshots_count += 1
+            # Skip saving if this is the same slide we just saved (runs in ALL
+            # modes). If a webcam ROI is locked (face masking), black it out
+            # first so its movement doesn't fool the check; otherwise (plain or
+            # Teams mode) hash the frame as-is — nothing is masked.
+            masked_small = _zero_boxes(frame.copy(), ignore_boxes) if ignore_boxes else frame
+            candidate_hash = imagehash.phash(
+                Image.fromarray(cv2.cvtColor(masked_small, cv2.COLOR_BGR2RGB)),
+                hash_size=CAPTURE_HASH_SIZE,
+            )
 
-            png_filename = f"{screenshots_count:03}.jpg"
-            out_file_path = os.path.join(output_dir_path, png_filename)
-            
-            # Try to write the file using cv2.imwrite
-            success = cv2.imwrite(out_file_path, orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            
-            # If cv2.imwrite fails (often due to Unicode path issues), use fallback method
-            if not success or not os.path.exists(out_file_path):
-                try:
-                    # Fallback: Use cv2.imencode + manual file writing
-                    _, buffer = cv2.imencode('.jpg', orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                    with open(out_file_path, 'wb') as f:
-                        f.write(buffer)
-                    
-                    if os.path.exists(out_file_path):
-                        print(f"Used fallback method to write: {png_filename}")
-                    else:
-                        print(f"ERROR: Both methods failed for {out_file_path}")
-                except Exception as e:
-                    print(f"ERROR: Failed to write {out_file_path}: {str(e)}")
-            
-            prog_bar.set_postfix_str(f"Total Screenshots: {screenshots_count}")
+            save_this = True
+            if last_saved_hash is not None and (candidate_hash - last_saved_hash) <= SAME_SLIDE_HASH_DIST:
+                save_this = False   # same slide as the last one saved
+            else:
+                last_saved_hash = candidate_hash
+
+            if save_this:
+                screenshots_count += 1
+
+                jpg_filename = f"{screenshots_count:03}.jpg"
+                out_file_path = os.path.join(output_dir_path, jpg_filename)
+
+                # Try to write the file using cv2.imwrite
+                success = cv2.imwrite(out_file_path, orig_frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+
+                # If cv2.imwrite fails (often due to Unicode path issues), use fallback method
+                if not success or not os.path.exists(out_file_path):
+                    try:
+                        # Fallback: Use cv2.imencode + manual file writing
+                        _, buffer = cv2.imencode('.jpg', orig_frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+                        with open(out_file_path, 'wb') as f:
+                            f.write(buffer.tobytes())
+
+                        if os.path.exists(out_file_path):
+                            print(f"Used fallback method to write: {jpg_filename}")
+                        else:
+                            print(f"ERROR: Both methods failed for {out_file_path}")
+                    except Exception as e:
+                        print(f"ERROR: Failed to write {out_file_path}: {str(e)}")
+
+                prog_bar.set_postfix_str(f"Total Screenshots: {screenshots_count}")
 
         # p_non_zero >= MIN_PERCENT_THRESH, indicates motion/animations.
         # Hence wait till the motion across subsequent frames has settled down.
@@ -261,3 +301,6 @@ def capture_slides_bg_modeling(
     # Release progress bar and video capture object.
     prog_bar.close()
     cap.release()
+
+    # Hand the webcam location(s) back so dedup can mask them without re-detecting.
+    return webcam_roi_fractions

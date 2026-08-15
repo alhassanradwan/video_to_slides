@@ -11,18 +11,16 @@ os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 # encode such characters and raises UnicodeEncodeError.
 for _stream in (sys.stdout, sys.stderr):
     try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
     except Exception:
         pass
 
 import gradio as gr
 import time
-import validators
 from imutils import paths
 from config import *
-from download_video import download_video
 from bg_modeling import capture_slides_bg_modeling
-from post_process import remove_duplicates
+from post_process import remove_duplicates, DEDUP_STATS
 from utils import create_output_directory, convert_slides_to_pdf, get_video_name, sanitize_file_name
 
 
@@ -35,8 +33,6 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
     output_dir_path = "output_results"
     output_dir_path = create_output_directory(video_path, output_dir_path, bg_type)
 
-    thresh = DIST_THRESH
-
     # Lightweight stage timing. perf_counter() costs microseconds, so it does
     # not slow the pipeline; the summary is printed at the very end (after the
     # PDF already exists).
@@ -45,13 +41,12 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
 
     # Process video using background modeling
     _t = time.perf_counter()
-    capture_slides_bg_modeling(
+    webcam_rois = capture_slides_bg_modeling(
         video_path,
         output_dir_path,
-        type_bgsub=bg_type,
         frame_rate=frame_rate,
         history=FRAME_BUFFER_HISTORY,
-        threshold=thresh,
+        threshold=DIST_THRESH,
         MIN_PERCENT_THRESH=MIN_PERCENT,
         MAX_PERCENT_THRESH=MAX_PERCENT,
         enable_face_masking=enable_face_masking,
@@ -60,45 +55,24 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
     )
     timings["1. Capture (frame extraction)"] = time.perf_counter() - _t
 
-    # DEBUG: Check files immediately after capture
-    print("*** DEBUG: Files immediately after video capture ***")
-    import os
-    all_files_after_capture = os.listdir(output_dir_path)
-    print(f"Total files in {output_dir_path}: {len(all_files_after_capture)}")
-    if len(all_files_after_capture) > 0:
-        print(f"Sample files: {all_files_after_capture[:10]}")
-    else:
-        print("WARNING: No files found after capture!")
-    print("***" * 10)
-
     # Remove duplicate slides using default settings
-    diff_threshold = int(HASH_SIZE * HASH_SIZE * (100 - SIM_THRESHOLD) / 100)
     _t = time.perf_counter()
     remove_duplicates(
         output_dir_path,
         HASH_SIZE,
         HASH_FUNC_DICT[HASH_FUNC],
         HASH_BUFFER_HISTORY,
-        diff_threshold,
         enable_face_masking=enable_face_masking,
+        webcam_roi_fractions=webcam_rois,
     )
     timings["2. Duplicate removal"] = time.perf_counter() - _t
+    # Where dedup's time actually went (filled in by the dedup profiler).
+    dedup_breakdown = {
+        "- pHash": DEDUP_STATS.get("phash_s", 0.0),
+        "- SSIM": DEDUP_STATS.get("ssim_s", 0.0),
+    }
 
-    # DEBUG: Check what images exist before PDF conversion
-    print("*** DEBUG: Checking images before PDF conversion ***")
     image_list = list(paths.list_images(output_dir_path))
-    print(f"Found {len(image_list)} images in {output_dir_path}")
-    if len(image_list) > 0:
-        print("First few images:")
-        for img in image_list[:5]:
-            print(f"  - {img}")
-    else:
-        print("ERROR: No images found!")
-        # List all files in the directory
-        import os
-        all_files = os.listdir(output_dir_path)
-        print(f"All files in directory: {all_files}")
-    print("***" * 10)
 
     # Convert to PDF BEFORE deleting images
     vid_file_name = sanitize_file_name(get_video_name(video_path))
@@ -123,6 +97,9 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
     print("=" * 44)
     for name, secs in timings.items():
         print(f"  {name:<32}: {secs:8.2f} s")
+        if name.startswith("2."):
+            for sub_name, sub_secs in dedup_breakdown.items():
+                print(f"    {sub_name:<30}: {sub_secs:8.2f} s")
     print("-" * 44)
     print(f"  {'TOTAL':<32}: {total:8.2f} s")
     print("=" * 44 + "\n")
@@ -135,17 +112,6 @@ def process_file(file_obj, frame_rate, enable_face_masking, enable_teams_crop):
     return process(file_obj.name, frame_rate, enable_face_masking, enable_teams_crop)
 
 
-def process_via_url(url, frame_rate, enable_face_masking, enable_teams_crop):
-    """Process video from URL."""
-    if validators.url(url):
-        video_path = download_video(url)
-        if video_path is None:
-            raise gr.Error("An error occurred while downloading the video, please try again later")
-        return process(video_path, frame_rate, enable_face_masking, enable_teams_crop)
-    else:
-        raise gr.Error("Please upload a video file.")
-
-
 # Simple Gradio Interface with minimal options
 with gr.Blocks(title="Video to Slides Converter") as demo:
     gr.Markdown(
@@ -155,7 +121,7 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
         Convert your video presentation into PDF slides automatically.
         
         **How it works:**
-        1. Upload a video file or enter a YouTube URL
+        1. Upload a video file
         2. Select how many frames to skip (frame rate)
         3. Click to process and download your PDF!
         
@@ -190,13 +156,8 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
         with gr.Column():
             # Video input options
             gr.Markdown("### Upload Video")
-            file_url = gr.Textbox(
-                placeholder="upload a video file",
-                label="Upload Video",
-                lines=1
-            )
             upload_button = gr.UploadButton(
-                "📁 Or Browse Local File",
+                "📁 Upload Video File",
                 file_types=["video"]
             )
             
@@ -204,12 +165,6 @@ with gr.Blocks(title="Video to Slides Converter") as demo:
             file_output = gr.File(label="📄 Download PDF Result")
     
     # Connect events
-    file_url.submit(
-        process_via_url,
-        inputs=[file_url, frame_rate, face_masking, teams_mode],
-        outputs=file_output
-    )
-
     upload_button.upload(
         process_file,
         inputs=[upload_button, frame_rate, face_masking, teams_mode],

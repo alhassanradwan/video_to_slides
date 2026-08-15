@@ -1,4 +1,5 @@
 import os
+import time
 import cv2
 import numpy as np
 import imagehash
@@ -9,8 +10,6 @@ from skimage.metrics import structural_similarity as ssim
 
 from config import (
     ENABLE_FACE_MASKING,
-    FACE_DETECTOR_BACKEND,
-    FACE_MASK_EXPAND_PERCENT,
     FACE_MASK_FILL_COLOR,
     PHASH_SAME_THRESHOLD,
     PHASH_DIFFERENT_THRESHOLD,
@@ -18,12 +17,39 @@ from config import (
     SSIM_RESIZE_WIDTH,
 )
 
-from face_masking import (
-    detect_face_boxes,
-    mask_face_boxes,
-)
+from face_masking import mask_face_boxes
 
-from bg_modeling import expand_face_to_webcam_roi
+
+# Lightweight profiling of the dedup phase — reset per run, printed at the end,
+# so we can see exactly where dedup time goes in each mode.
+DEDUP_STATS = {}
+
+
+def _reset_dedup_stats():
+    DEDUP_STATS.clear()
+    DEDUP_STATS.update({
+        "comparisons": 0,
+        "load_s": 0.0, "mask_s": 0.0, "phash_s": 0.0, "ssim_s": 0.0,
+        "duplicate_by_phash": 0, "different_by_phash": 0,
+        "duplicate_by_ssim": 0, "different_by_ssim": 0,
+    })
+
+
+def _print_dedup_stats(n_files):
+    s = DEDUP_STATS
+    print("\n" + "=" * 46)
+    print("DEDUP PROFILE")
+    print("=" * 46)
+    print(f"  images: {n_files}   comparisons: {s['comparisons']}")
+    print(f"  time loading images : {s['load_s']:.2f} s")
+    print(f"  time masking        : {s['mask_s']:.2f} s")
+    print(f"  time pHash          : {s['phash_s']:.2f} s")
+    print(f"  time SSIM           : {s['ssim_s']:.2f} s")
+    print(f"  decisions: dup_by_phash={s['duplicate_by_phash']}  "
+          f"diff_by_phash={s['different_by_phash']}  "
+          f"dup_by_ssim={s['duplicate_by_ssim']}  "
+          f"diff_by_ssim={s['different_by_ssim']}")
+    print("=" * 46 + "\n")
 
 
 # This file runs after screenshots are already extracted.
@@ -78,54 +104,29 @@ def resize_keep_aspect(frame, resize_width=640):
     )
 
 
-def prepare_pair_for_comparison(
-    frame_a,
-    frame_b,
-    enable_face_masking=ENABLE_FACE_MASKING,
-):
-    """
-    Prepare two frames before comparison. Used for BOTH the pHash and the SSIM
-    stage so they always see the same masked region.
+def _fractions_to_boxes(fractions, frame_shape):
+    # Turn (fx, fy, fw, fh) fractions into pixel (x, y, w, h) boxes for this
+    # frame's size, clamped to stay inside the frame.
+    h, w = frame_shape[:2]
+    boxes = []
+    for (fx, fy, fw, fh) in fractions:
+        x = max(0, int(fx * w))
+        y = max(0, int(fy * h))
+        bw = min(int(fw * w), w - x)
+        bh = min(int(fh * h), h - y)
+        if bw > 0 and bh > 0:
+            boxes.append((x, y, bw, bh))
+    return boxes
 
-    Why a pair (not per-image): we compare two images, so the masked area must
-    be identical on both. Masking each frame independently puts the black box in
-    a slightly different spot per frame (the presenter moves), which makes the
-    mask itself a difference and breaks duplicate detection.
 
-    Why the expanded webcam ROI (not just the face): the face box covers only
-    the face. The moving body, chair and animated corner dials inside/around the
-    webcam panel still differ between captures. Expanding each face box to the
-    full webcam panel (the same logic used during capture) hides all of it.
-
-    Steps:
-      1. Detect faces in both frames.
-      2. Expand every detection to its full webcam panel.
-      3. Mask the UNION of all those panels on BOTH frames.
-    """
-
-    if not enable_face_masking:
-        return frame_a, frame_b
-
-    boxes_a = detect_face_boxes(
-        frame_a,
-        detector_backend=FACE_DETECTOR_BACKEND,
-        expand_percentage=FACE_MASK_EXPAND_PERCENT,
-    )
-    boxes_b = detect_face_boxes(
-        frame_b,
-        detector_backend=FACE_DETECTOR_BACKEND,
-        expand_percentage=FACE_MASK_EXPAND_PERCENT,
-    )
-
-    union_rois = (
-        [expand_face_to_webcam_roi(box, frame_a.shape) for box in boxes_a]
-        + [expand_face_to_webcam_roi(box, frame_b.shape) for box in boxes_b]
-    )
-
-    masked_a = mask_face_boxes(frame_a, union_rois, fill_color=FACE_MASK_FILL_COLOR)
-    masked_b = mask_face_boxes(frame_b, union_rois, fill_color=FACE_MASK_FILL_COLOR)
-
-    return masked_a, masked_b
+def _mask_single_frame(frame, enable_face_masking=ENABLE_FACE_MASKING, webcam_roi_fractions=None):
+    # Black out the webcam panel on ONE slide (only if face masking is on and we
+    # were handed the webcam location from capture). Otherwise return as-is — so
+    # plain and Teams modes are hashed untouched.
+    if not enable_face_masking or not webcam_roi_fractions:
+        return frame
+    boxes = _fractions_to_boxes(webcam_roi_fractions, frame.shape)
+    return mask_face_boxes(frame, boxes, fill_color=FACE_MASK_FILL_COLOR)
 
 
 def calculate_image_hash(frame, hash_size=12, hashfunc=imagehash.phash):
@@ -165,79 +166,58 @@ def calculate_ssim_score(frame_a, frame_b, resize_width=SSIM_RESIZE_WIDTH):
         data_range=255,
     )
 
-    return score
+    return float(score)  # type: ignore[arg-type]
 
 
-def are_images_duplicate(
-    image_path_a,
-    image_path_b,
-    hash_size=12,
-    hashfunc=imagehash.phash,
-    enable_face_masking=ENABLE_FACE_MASKING,
-):
-    """
-    Compare two slide screenshots.
+def _load_and_mask(image_path, enable_face_masking, webcam_roi_fractions):
+    # Load a slide from disk and black out its webcam panel (if any).
+    _t = time.perf_counter()
+    frame = load_image_cv2(image_path)
+    DEDUP_STATS["load_s"] += time.perf_counter() - _t
 
-    Returns:
-        is_duplicate: bool
-        info: dict
-    """
+    _t = time.perf_counter()
+    masked = _mask_single_frame(frame, enable_face_masking, webcam_roi_fractions)
+    DEDUP_STATS["mask_s"] += time.perf_counter() - _t
 
-    try:
-        frame_a_original = load_image_cv2(image_path_a)
-        frame_b_original = load_image_cv2(image_path_b)
-    except Exception as e:
-        print(f"ERROR loading images: {str(e)}")
-        raise
+    return masked
 
-    # Mask the webcam panel ONCE for this pair (union of both frames' expanded
-    # ROIs, painted on both frames). Reused for both the pHash and SSIM stages
-    # so they always see the same masked region and faces are detected only once.
-    frame_a_masked, frame_b_masked = prepare_pair_for_comparison(
-        frame_a_original,
-        frame_b_original,
-        enable_face_masking=enable_face_masking,
-    )
 
-    # Stage 1: pHash comparison
-    try:
-        hash_a = calculate_image_hash(
-            frame_a_masked,
-            hash_size=hash_size,
-            hashfunc=hashfunc,
-        )
+def _hash_image_file(image_path, hash_size, hashfunc, enable_face_masking, webcam_roi_fractions):
+    # Load + mask + fingerprint a slide. Done ONCE per file; the hash is stored
+    # in the queue and reused for every comparison after that.
+    masked = _load_and_mask(image_path, enable_face_masking, webcam_roi_fractions)
 
-        hash_b = calculate_image_hash(
-            frame_b_masked,
-            hash_size=hash_size,
-            hashfunc=hashfunc,
-        )
+    _t = time.perf_counter()
+    image_hash = calculate_image_hash(masked, hash_size=hash_size, hashfunc=hashfunc)
+    DEDUP_STATS["phash_s"] += time.perf_counter() - _t
 
-        phash_distance = hash_a - hash_b
-    except Exception as e:
-        print(f"ERROR in pHash stage: {str(e)}")
-        raise
+    return image_hash
+
+
+def _compare_hashes(hash_a, hash_b, path_a, path_b, enable_face_masking, webcam_roi_fractions):
+    # Compare two ALREADY-COMPUTED hashes. Only reload the images if pHash is
+    # uncertain and we need the SSIM fallback (the rare gray-zone case).
+    DEDUP_STATS["comparisons"] += 1
+    phash_distance = hash_a - hash_b
 
     if phash_distance <= PHASH_SAME_THRESHOLD:
-        return True, {
-            "decision": "duplicate_by_phash",
-            "phash_distance": phash_distance,
-            "ssim_score": None,
-        }
+        DEDUP_STATS["duplicate_by_phash"] += 1
+        return True, {"decision": "duplicate_by_phash", "phash_distance": phash_distance, "ssim_score": None}
 
     if phash_distance >= PHASH_DIFFERENT_THRESHOLD:
-        return False, {
-            "decision": "different_by_phash",
-            "phash_distance": phash_distance,
-            "ssim_score": None,
-        }
+        DEDUP_STATS["different_by_phash"] += 1
+        return False, {"decision": "different_by_phash", "phash_distance": phash_distance, "ssim_score": None}
 
-    # Stage 2: SSIM only when pHash is uncertain (reuse the same masked frames)
+    # Gray zone: reload the two images and run SSIM.
+    masked_a = _load_and_mask(path_a, enable_face_masking, webcam_roi_fractions)
+    masked_b = _load_and_mask(path_b, enable_face_masking, webcam_roi_fractions)
+
     try:
-        ssim_score = calculate_ssim_score(frame_a_masked, frame_b_masked)
-
+        _t = time.perf_counter()
+        ssim_score = calculate_ssim_score(masked_a, masked_b)
+        DEDUP_STATS["ssim_s"] += time.perf_counter() - _t
         is_duplicate = ssim_score >= SSIM_SAME_THRESHOLD
-
+        DEDUP_STATS["duplicate_by_ssim" if is_duplicate else "different_by_ssim"] += 1
         return is_duplicate, {
             "decision": "duplicate_by_ssim" if is_duplicate else "different_by_ssim",
             "phash_distance": phash_distance,
@@ -245,9 +225,7 @@ def are_images_duplicate(
         }
     except Exception as e:
         print(f"ERROR in SSIM stage: {str(e)}")
-        # If SSIM fails, fall back to phash-based decision
-        # Use a conservative middle-ground threshold
-        is_duplicate = phash_distance <= 15
+        is_duplicate = phash_distance <= PHASH_DIFFERENT_THRESHOLD
         return is_duplicate, {
             "decision": "fallback_after_ssim_error",
             "phash_distance": phash_distance,
@@ -261,8 +239,8 @@ def find_similar_images(
     hash_size=8,
     hashfunc=imagehash.phash,
     queue_len=5,
-    threshold=4,
     enable_face_masking=ENABLE_FACE_MASKING,
+    webcam_roi_fractions=None,
 ):
     snapshots_files = sorted(
         [
@@ -272,10 +250,11 @@ def find_similar_images(
         ]
     )
 
+    _reset_dedup_stats()
     print(f"*** DEBUG: Starting duplicate detection on {len(snapshots_files)} files ***")
-    print(f"Settings: hash_size={hash_size}, queue_len={queue_len}, threshold={threshold}")
+    print(f"Settings: hash_size={hash_size}, queue_len={queue_len}")
 
-    reference_queue = deque([], maxlen=queue_len)
+    reference_queue = deque([], maxlen=queue_len)   # holds (filename, hash) pairs
     duplicates = []
     num_duplicates = 0
 
@@ -286,28 +265,39 @@ def find_similar_images(
             current_path = os.path.join(base_dir, file)
             duplicate = False
 
+            # Load + mask + hash this file ONCE; reuse the hash for every comparison.
+            try:
+                current_hash = _hash_image_file(
+                    current_path, hash_size, hashfunc,
+                    enable_face_masking, webcam_roi_fractions,
+                )
+            except Exception as e:
+                print(f"Skipping {file}: {str(e)}")
+                continue
+
             # DEBUG: Show first few comparisons
             if idx < 3:
                 print(f"\nProcessing file #{idx+1}: {file}")
                 print(f"  Reference queue size: {len(reference_queue)}")
-                print(f"  Queue contents: {list(reference_queue)}")
+                print(f"  Queue contents: {[f for f, _ in reference_queue]}")
 
-            for reference_file in reference_queue:
+            for reference_file, reference_hash in reference_queue:
                 reference_path = os.path.join(base_dir, reference_file)
 
                 try:
-                    is_duplicate, info = are_images_duplicate(
+                    is_duplicate, info = _compare_hashes(
+                        reference_hash,
+                        current_hash,
                         reference_path,
                         current_path,
-                        hash_size=hash_size,
-                        hashfunc=hashfunc,
-                        enable_face_masking=enable_face_masking,
+                        enable_face_masking,
+                        webcam_roi_fractions,
                     )
-                    
+
                     # DEBUG: Show comparison details for first few
                     if idx < 3:
                         print(f"  Comparing with {reference_file}: {info}")
-                        
+
                 except Exception as e:
                     print(f"Skipping comparison {reference_file} vs {file}: {str(e)}")
                     continue
@@ -323,10 +313,11 @@ def find_similar_images(
                 num_duplicates += 1
                 t.set_postfix_str(f"Duplicate files: {num_duplicates}")
             else:
-                reference_queue.append(file)
+                reference_queue.append((file, current_hash))
                 if idx < 3:
                     print(f"  -> UNIQUE, added to reference queue")
 
+    _print_dedup_stats(len(snapshots_files))
     print(f"\n*** DEBUG: Duplicate detection complete ***")
     print(f"Reference queue final size: {len(reference_queue)}")
     print(f"Total duplicates found: {len(duplicates)}")
@@ -339,8 +330,8 @@ def remove_duplicates(
     hash_size=8,
     hashfunc=imagehash.phash,
     queue_len=5,
-    threshold=4,
     enable_face_masking=ENABLE_FACE_MASKING,
+    webcam_roi_fractions=None,
 ):
     # DEBUG: List all files before processing
     print("*** DEBUG: Files before duplicate detection ***")
@@ -355,13 +346,13 @@ def remove_duplicates(
         hash_size=hash_size,
         hashfunc=hashfunc,
         queue_len=queue_len,
-        threshold=threshold,
         enable_face_masking=enable_face_masking,
+        webcam_roi_fractions=webcam_roi_fractions,
     )
 
     # DEBUG: Show what was found
     print("*** DEBUG: After duplicate detection ***")
-    print(f"Reference queue (files to KEEP): {list(reference_queue)}")
+    print(f"Reference queue (files to KEEP): {[f for f, _ in reference_queue]}")
     print(f"Duplicates (files to DELETE): {duplicates[:10] if len(duplicates) > 10 else duplicates}")
     print(f"Total duplicates found: {len(duplicates)}")
     print("***" * 10)
@@ -391,7 +382,3 @@ def remove_duplicates(
     else:
         print("WARNING: ALL FILES WERE DELETED!")
     print("***" * 10, "\n")
-
-
-if __name__ == "__main__":
-    remove_duplicates("sample_1")
