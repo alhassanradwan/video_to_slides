@@ -1,15 +1,20 @@
 import cv2
 import os
-import sys
 import imagehash
 from PIL import Image
 from tqdm import tqdm
 from utils import resize_image_frame
 
-"""
-as we said before we already detected the face but still his hands and shoulders can still move and this will block the frame taking because the motion is still there 
-so we will expand the box around the face and this will make the box around the face grows symmetrically around the face. so it detects the webcam not omly the face 
-"""
+JPEG_QUALITY = 75   # quality used for every saved slide
+
+
+def _zero_boxes(image, boxes):
+    # Paint the given (x, y, w, h) boxes black, in place.
+    for (x, y, w, h) in boxes:
+        image[y:y + h, x:x + w] = 0
+    return image
+
+
 def expand_face_to_webcam_roi(
     face_box,
     frame_shape,
@@ -22,8 +27,12 @@ def expand_face_to_webcam_roi(
     max_w_frac=0.45,
     max_h_frac=0.55,
 ):
-#
-
+    """
+    We already detected the face, but his hands and shoulders can still move and
+    that motion keeps blocking the frame from being taken. So we expand the box
+    around the face, growing it symmetrically, so it covers the whole webcam
+    panel and not only the face.
+    """
     x, y, w, h = face_box
     frame_h, frame_w = frame_shape[:2]
 
@@ -131,9 +140,9 @@ def capture_slides_bg_modeling(
     # Capture video frames.
     cap = cv2.VideoCapture(video_path)
 
+    # Raise (don't sys.exit) — exiting here would kill the whole Gradio server.
     if not cap.isOpened():
-        print("Unable to open video file: ", video_path)
-        sys.exit()
+        raise ValueError(f"Unable to open video file: {video_path}")
 
     frame_no = 0
     num_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -230,10 +239,9 @@ def capture_slides_bg_modeling(
 
         # Zero out the webcam/face region so its constant motion does not stop
         # the slide area from being detected as "settled".
-        for (x, y, w, h) in ignore_boxes:
-            fg_mask[y:y + h, x:x + w] = 0
+        _zero_boxes(fg_mask, ignore_boxes)
 
-        # Compute the percentage of the Foreground mask."
+        # Compute the percentage of the Foreground mask.
         p_non_zero = (cv2.countNonZero(fg_mask) / (1.0 * fg_mask.size)) * 100
 
         # %age of non-zero pixels < MAX_PERCENT_THRESH, implies motion has stopped.
@@ -245,12 +253,7 @@ def capture_slides_bg_modeling(
             # modes). If a webcam ROI is locked (face masking), black it out
             # first so its movement doesn't fool the check; otherwise (plain or
             # Teams mode) hash the frame as-is — nothing is masked.
-            if ignore_boxes:
-                masked_small = frame.copy()
-                for (x, y, w, h) in ignore_boxes:
-                    masked_small[y:y + h, x:x + w] = 0
-            else:
-                masked_small = frame
+            masked_small = _zero_boxes(frame.copy(), ignore_boxes) if ignore_boxes else frame
             candidate_hash = imagehash.phash(
                 Image.fromarray(cv2.cvtColor(masked_small, cv2.COLOR_BGR2RGB)),
                 hash_size=CAPTURE_HASH_SIZE,
@@ -265,22 +268,22 @@ def capture_slides_bg_modeling(
             if save_this:
                 screenshots_count += 1
 
-                png_filename = f"{screenshots_count:03}.jpg"
-                out_file_path = os.path.join(output_dir_path, png_filename)
+                jpg_filename = f"{screenshots_count:03}.jpg"
+                out_file_path = os.path.join(output_dir_path, jpg_filename)
 
                 # Try to write the file using cv2.imwrite
-                success = cv2.imwrite(out_file_path, orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                success = cv2.imwrite(out_file_path, orig_frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
 
                 # If cv2.imwrite fails (often due to Unicode path issues), use fallback method
                 if not success or not os.path.exists(out_file_path):
                     try:
                         # Fallback: Use cv2.imencode + manual file writing
-                        _, buffer = cv2.imencode('.jpg', orig_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                        _, buffer = cv2.imencode('.jpg', orig_frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
                         with open(out_file_path, 'wb') as f:
                             f.write(buffer.tobytes())
 
                         if os.path.exists(out_file_path):
-                            print(f"Used fallback method to write: {png_filename}")
+                            print(f"Used fallback method to write: {jpg_filename}")
                         else:
                             print(f"ERROR: Both methods failed for {out_file_path}")
                     except Exception as e:

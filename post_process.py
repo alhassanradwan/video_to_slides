@@ -169,9 +169,8 @@ def calculate_ssim_score(frame_a, frame_b, resize_width=SSIM_RESIZE_WIDTH):
     return float(score)  # type: ignore[arg-type]
 
 
-def _hash_image_file(image_path, hash_size, hashfunc, enable_face_masking, webcam_roi_fractions):
-    # Load a slide from disk, mask its webcam (if any), and fingerprint it.
-    # Done ONCE per file; the hash is stored in the queue and reused after that.
+def _load_and_mask(image_path, enable_face_masking, webcam_roi_fractions):
+    # Load a slide from disk and black out its webcam panel (if any).
     _t = time.perf_counter()
     frame = load_image_cv2(image_path)
     DEDUP_STATS["load_s"] += time.perf_counter() - _t
@@ -179,6 +178,14 @@ def _hash_image_file(image_path, hash_size, hashfunc, enable_face_masking, webca
     _t = time.perf_counter()
     masked = _mask_single_frame(frame, enable_face_masking, webcam_roi_fractions)
     DEDUP_STATS["mask_s"] += time.perf_counter() - _t
+
+    return masked
+
+
+def _hash_image_file(image_path, hash_size, hashfunc, enable_face_masking, webcam_roi_fractions):
+    # Load + mask + fingerprint a slide. Done ONCE per file; the hash is stored
+    # in the queue and reused for every comparison after that.
+    masked = _load_and_mask(image_path, enable_face_masking, webcam_roi_fractions)
 
     _t = time.perf_counter()
     image_hash = calculate_image_hash(masked, hash_size=hash_size, hashfunc=hashfunc)
@@ -202,15 +209,8 @@ def _compare_hashes(hash_a, hash_b, path_a, path_b, enable_face_masking, webcam_
         return False, {"decision": "different_by_phash", "phash_distance": phash_distance, "ssim_score": None}
 
     # Gray zone: reload the two images and run SSIM.
-    _t = time.perf_counter()
-    frame_a = load_image_cv2(path_a)
-    frame_b = load_image_cv2(path_b)
-    DEDUP_STATS["load_s"] += time.perf_counter() - _t
-
-    _t = time.perf_counter()
-    masked_a = _mask_single_frame(frame_a, enable_face_masking, webcam_roi_fractions)
-    masked_b = _mask_single_frame(frame_b, enable_face_masking, webcam_roi_fractions)
-    DEDUP_STATS["mask_s"] += time.perf_counter() - _t
+    masked_a = _load_and_mask(path_a, enable_face_masking, webcam_roi_fractions)
+    masked_b = _load_and_mask(path_b, enable_face_masking, webcam_roi_fractions)
 
     try:
         _t = time.perf_counter()
@@ -225,7 +225,7 @@ def _compare_hashes(hash_a, hash_b, path_a, path_b, enable_face_masking, webcam_
         }
     except Exception as e:
         print(f"ERROR in SSIM stage: {str(e)}")
-        is_duplicate = phash_distance <= 15
+        is_duplicate = phash_distance <= PHASH_DIFFERENT_THRESHOLD
         return is_duplicate, {
             "decision": "fallback_after_ssim_error",
             "phash_distance": phash_distance,
@@ -239,7 +239,6 @@ def find_similar_images(
     hash_size=8,
     hashfunc=imagehash.phash,
     queue_len=5,
-    threshold=4,
     enable_face_masking=ENABLE_FACE_MASKING,
     webcam_roi_fractions=None,
 ):
@@ -253,7 +252,7 @@ def find_similar_images(
 
     _reset_dedup_stats()
     print(f"*** DEBUG: Starting duplicate detection on {len(snapshots_files)} files ***")
-    print(f"Settings: hash_size={hash_size}, queue_len={queue_len}, threshold={threshold}")
+    print(f"Settings: hash_size={hash_size}, queue_len={queue_len}")
 
     reference_queue = deque([], maxlen=queue_len)   # holds (filename, hash) pairs
     duplicates = []
@@ -331,7 +330,6 @@ def remove_duplicates(
     hash_size=8,
     hashfunc=imagehash.phash,
     queue_len=5,
-    threshold=4,
     enable_face_masking=ENABLE_FACE_MASKING,
     webcam_roi_fractions=None,
 ):
@@ -348,14 +346,13 @@ def remove_duplicates(
         hash_size=hash_size,
         hashfunc=hashfunc,
         queue_len=queue_len,
-        threshold=threshold,
         enable_face_masking=enable_face_masking,
         webcam_roi_fractions=webcam_roi_fractions,
     )
 
     # DEBUG: Show what was found
     print("*** DEBUG: After duplicate detection ***")
-    print(f"Reference queue (files to KEEP): {list(reference_queue)}")
+    print(f"Reference queue (files to KEEP): {[f for f, _ in reference_queue]}")
     print(f"Duplicates (files to DELETE): {duplicates[:10] if len(duplicates) > 10 else duplicates}")
     print(f"Total duplicates found: {len(duplicates)}")
     print("***" * 10)
@@ -385,7 +382,3 @@ def remove_duplicates(
     else:
         print("WARNING: ALL FILES WERE DELETED!")
     print("***" * 10, "\n")
-
-
-if __name__ == "__main__":
-    remove_duplicates("sample_1")

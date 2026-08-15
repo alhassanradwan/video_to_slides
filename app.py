@@ -33,8 +33,6 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
     output_dir_path = "output_results"
     output_dir_path = create_output_directory(video_path, output_dir_path, bg_type)
 
-    thresh = DIST_THRESH
-
     # Lightweight stage timing. perf_counter() costs microseconds, so it does
     # not slow the pipeline; the summary is printed at the very end (after the
     # PDF already exists).
@@ -48,7 +46,7 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
         output_dir_path,
         frame_rate=frame_rate,
         history=FRAME_BUFFER_HISTORY,
-        threshold=thresh,
+        threshold=DIST_THRESH,
         MIN_PERCENT_THRESH=MIN_PERCENT,
         MAX_PERCENT_THRESH=MAX_PERCENT,
         enable_face_masking=enable_face_masking,
@@ -57,26 +55,13 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
     )
     timings["1. Capture (frame extraction)"] = time.perf_counter() - _t
 
-    # DEBUG: Check files immediately after capture
-    print("*** DEBUG: Files immediately after video capture ***")
-    import os
-    all_files_after_capture = os.listdir(output_dir_path)
-    print(f"Total files in {output_dir_path}: {len(all_files_after_capture)}")
-    if len(all_files_after_capture) > 0:
-        print(f"Sample files: {all_files_after_capture[:10]}")
-    else:
-        print("WARNING: No files found after capture!")
-    print("***" * 10)
-
     # Remove duplicate slides using default settings
-    diff_threshold = int(HASH_SIZE * HASH_SIZE * (100 - SIM_THRESHOLD) / 100)
     _t = time.perf_counter()
     remove_duplicates(
         output_dir_path,
         HASH_SIZE,
         HASH_FUNC_DICT[HASH_FUNC],
         HASH_BUFFER_HISTORY,
-        diff_threshold,
         enable_face_masking=enable_face_masking,
         webcam_roi_fractions=webcam_rois,
     )
@@ -87,21 +72,7 @@ def process(video_path, frame_rate, enable_face_masking, enable_teams_crop):
         "- SSIM": DEDUP_STATS.get("ssim_s", 0.0),
     }
 
-    # DEBUG: Check what images exist before PDF conversion
-    print("*** DEBUG: Checking images before PDF conversion ***")
     image_list = list(paths.list_images(output_dir_path))
-    print(f"Found {len(image_list)} images in {output_dir_path}")
-    if len(image_list) > 0:
-        print("First few images:")
-        for img in image_list[:5]:
-            print(f"  - {img}")
-    else:
-        print("ERROR: No images found!")
-        # List all files in the directory
-        import os
-        all_files = os.listdir(output_dir_path)
-        print(f"All files in directory: {all_files}")
-    print("***" * 10)
 
     # Convert to PDF BEFORE deleting images
     vid_file_name = sanitize_file_name(get_video_name(video_path))
